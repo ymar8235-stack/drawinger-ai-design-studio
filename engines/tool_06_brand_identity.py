@@ -378,6 +378,8 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
         "PATTERN_SWATCH": pattern_card(c), "PACKAGING_FRONT": packaging(c),
         "GRAPHIC_ELEMENTS": graphic_elements(c),
     }
+    if options.get("_return_ctx"):
+        return c, items, warnings, (ad, ab, ld, lb, why), tone, bool(sep)
     outdir = os.path.join(workdir, "identity")
     os.makedirs(outdir, exist_ok=True)
     files: List[dict] = []
