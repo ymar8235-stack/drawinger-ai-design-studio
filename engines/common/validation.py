@@ -89,7 +89,9 @@ def _validate_svg(path: str, size: int):
         raise ValidationError("SVG file too large (max 10 MB).")
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         text = fh.read()
-    bad = _SVG_BAD.search(text)
+    # standard namespace / DOCTYPE URIs are not external references
+    scan = re.sub(r'https?://www\.w3\.org/[A-Za-z0-9_./#-]*', '', text)
+    bad = _SVG_BAD.search(scan)
     if bad:
         raise ValidationError(
             "SVG contains scripts or external references, which are not allowed.")
