@@ -1,0 +1,275 @@
+"""Drawinger bot application: navigation, sessions, engine execution.
+
+Menu structure is registry-driven: any engine present under engines/ that
+matches the contract appears automatically (tools 11-20 plug in with zero
+changes here). Categories with no engines yet are hidden — no fake buttons.
+"""
+from __future__ import annotations
+
+import logging
+import os
+
+from engines import discover, by_category, get as get_tool
+from . import storage
+from .i18n import t
+from .queue import JobQueue
+
+log = logging.getLogger("drawinger.app")
+
+BOT_NAME = "Drawinger"
+PRODUCT = "AI DESIGN STUDIO"
+
+
+def kb(rows):
+    return {"inline_keyboard": [
+        [{"text": label, "callback_data": data} for label, data in row]
+        for row in rows]}
+
+
+class BotApp:
+    def __init__(self, client, workers: int = 1):
+        self.client = client
+        self.jobs = JobQueue(workers=workers)
+
+    # ------------------------------------------------------------- polling
+    def poll_once(self, offset=None):
+        updates = self.client.get_updates(offset=offset, timeout=0)
+        next_offset = offset
+        for up in updates:
+            next_offset = max(next_offset or 0, up["update_id"] + 1)
+            try:
+                self.handle_update(up)
+            except Exception:  # noqa: BLE001
+                log.exception("update handling failed")
+        return next_offset
+
+    def run_forever(self):
+        offset = None
+        storage.start_sweeper()
+        log.info("%s (%s) polling started", BOT_NAME, PRODUCT)
+        while True:
+            try:
+                updates = self.client.get_updates(offset=offset, timeout=30)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("get_updates failed: %s", exc)
+                continue
+            for up in updates:
+                offset = up["update_id"] + 1
+                try:
+                    self.handle_update(up)
+                except Exception:  # noqa: BLE001
+                    log.exception("update handling failed")
+
+    # ------------------------------------------------------------- routing
+    def handle_update(self, up: dict):
+        if "callback_query" in up:
+            self.handle_callback(up["callback_query"])
+        elif "message" in up:
+            self.handle_message(up["message"])
+
+    def lang(self, chat_id) -> str:
+        return storage.load_session(chat_id).get("lang", "ar")
+
+    # ------------------------------------------------------------- screens
+    def show_home(self, chat_id, lang):
+        discover(force=True)
+        rows = []
+        if by_category(1):
+            rows.append([(t(lang, "cat1"), "cat:1")])
+        if by_category(2):
+            rows.append([(t(lang, "cat2"), "cat:2")])
+        rows.append([(t(lang, "switch_lang"), "lang")])
+        self.client.send_message(chat_id, t(lang, "welcome"), reply_markup=kb(rows))
+
+    def show_category(self, chat_id, lang, cat: int, message_id=None):
+        tools = by_category(cat)
+        if not tools:
+            self.client.send_message(chat_id, t(lang, "no_tools_yet"),
+                                     reply_markup=kb([[(t(lang, "home"), "home")]]))
+            return
+        rows = []
+        for spec in tools:
+            name = spec.name_ar if lang == "ar" else spec.name_en
+            rows.append([(f"{spec.number:02d} · {name}", f"tool:{spec.key}")])
+        rows.append([(t(lang, "home"), "home")])
+        text = (t(lang, "cat1") if cat == 1 else t(lang, "cat2")) + "\n" + t(lang, "choose_tool")
+        self.client.send_message(chat_id, text, reply_markup=kb(rows))
+
+    def show_tool(self, chat_id, lang, key):
+        spec = get_tool(key)
+        if spec is None:
+            self.show_home(chat_id, lang)
+            return
+        desc = spec.desc_ar if lang == "ar" else spec.desc_en
+        name = spec.name_ar if lang == "ar" else spec.name_en
+        accepts_svg = "svg" in spec.accepts
+        instr = t(lang, "send_file_svg" if accepts_svg else "send_file_image")
+        sess = storage.load_session(chat_id)
+        sess.update({"state": "await_upload", "tool": key, "uploads": [],
+                     "options": {}})
+        storage.save_session(chat_id, sess)
+        rows = [[(t(lang, "back"), f"cat:{spec.category}")], [(t(lang, "home"), "home")]]
+        self.client.send_message(chat_id, f"*{name}*\n{desc}\n\n{instr}",
+                                 reply_markup=kb(rows))
+
+    # ------------------------------------------------------------- input
+    def handle_message(self, msg: dict):
+        chat_id = msg["chat"]["id"]
+        user_id = msg["from"]["id"]
+        sess = storage.load_session(chat_id)
+        lang = sess.get("lang", "ar")
+
+        text = msg.get("text", "") or ""
+        if text.startswith("/start"):
+            sess["state"] = "home"
+            storage.save_session(chat_id, sess)
+            self.show_home(chat_id, lang)
+            return
+        if text.startswith("/help"):
+            self.client.send_message(chat_id, t(lang, "help"))
+            return
+        if text.startswith("/lang"):
+            sess["lang"] = "en" if lang == "ar" else "ar"
+            storage.save_session(chat_id, sess)
+            self.show_home(chat_id, sess["lang"])
+            return
+
+        state = sess.get("state", "home")
+        if state == "await_upload" and sess.get("tool"):
+            file_id = None
+            if msg.get("document"):
+                file_id = msg["document"]["file_id"]
+            elif msg.get("photo"):
+                file_id = msg["photo"][-1]["file_id"]
+            if file_id:
+                self.receive_upload(chat_id, user_id, sess, file_id)
+                return
+            if text:
+                self.client.send_message(chat_id, t(lang, "send_file_image"))
+                return
+        self.show_home(chat_id, lang)
+
+    def receive_upload(self, chat_id, user_id, sess, file_id):
+        lang = sess.get("lang", "ar")
+        key = sess["tool"]
+        spec = get_tool(key)
+        if not storage.rate_check(user_id):
+            self.client.send_message(
+                chat_id, t(lang, "rate_limited",
+                           limit=storage.RATE_LIMIT_JOBS,
+                           window=storage.RATE_LIMIT_JOBS and storage.RATE_WINDOW_S // 60))
+            return
+        workdir = storage.new_workdir(chat_id, key)
+        dest = os.path.join(workdir, "input_" + file_id.replace("/", "_"))
+        try:
+            self.client.download_file(file_id, dest)
+        except Exception as exc:  # noqa: BLE001
+            self.client.send_message(chat_id, t(lang, "failed", reason=str(exc)[:200]))
+            return
+        # validate now so the user gets instant feedback
+        from engines.common import validation
+        try:
+            info = validation.sniff(dest)
+            detail = f"{info.kind.upper()}"
+            if info.width:
+                detail += f" · {info.width}×{info.height}"
+        except validation.ValidationError as exc:
+            self.client.send_message(chat_id, t(lang, "bad_file", reason=str(exc)))
+            return
+        sess["uploads"] = [dest]
+        sess["workdir"] = workdir
+        sess["state"] = "confirm"
+        storage.save_session(chat_id, sess)
+        rows = [[("▶ " + ("ابدأ" if lang == "ar" else "Start"), "run")],
+                [(t(lang, "cancel"), f"tool:{key}")]]
+        self.client.send_message(chat_id, t(lang, "file_received", detail=detail),
+                                 reply_markup=kb(rows))
+
+    # ------------------------------------------------------------- callbacks
+    def handle_callback(self, cb: dict):
+        chat_id = cb["message"]["chat"]["id"]
+        data = cb.get("data", "")
+        sess = storage.load_session(chat_id)
+        lang = sess.get("lang", "ar")
+        self.client.answer_callback_query(cb["id"])
+
+        if data == "home":
+            sess["state"] = "home"
+            storage.save_session(chat_id, sess)
+            self.show_home(chat_id, lang)
+        elif data == "lang":
+            sess["lang"] = "en" if lang == "ar" else "ar"
+            storage.save_session(chat_id, sess)
+            self.show_home(chat_id, sess["lang"])
+        elif data.startswith("cat:"):
+            self.show_category(chat_id, lang, int(data.split(":")[1]))
+        elif data.startswith("tool:"):
+            self.show_tool(chat_id, lang, data.split(":", 1)[1])
+        elif data == "run":
+            if sess.get("state") != "confirm" or not sess.get("uploads"):
+                self.show_home(chat_id, lang)
+                return
+            self.start_job(chat_id, sess)
+        elif data == "another":
+            key = sess.get("tool")
+            if key:
+                self.show_tool(chat_id, lang, key)
+            else:
+                self.show_home(chat_id, lang)
+
+    # ------------------------------------------------------------- execution
+    def start_job(self, chat_id, sess):
+        lang = sess.get("lang", "ar")
+        key = sess["tool"]
+        spec = get_tool(key)
+        sess["state"] = "processing"
+        storage.save_session(chat_id, sess)
+        progress = self.client.send_message(chat_id, t(lang, "processing"))
+        progress_id = progress.get("message_id") if isinstance(progress, dict) else None
+        uploads = list(sess["uploads"])
+        workdir = sess["workdir"]
+        options = dict(sess.get("options") or {})
+
+        def work():
+            return spec.run(uploads, options, workdir)
+
+        def done(result):
+            self.deliver(chat_id, lang, key, result)
+
+        def failed(exc):
+            self.client.send_message(chat_id, t(lang, "failed", reason=str(exc)[:200]))
+            s = storage.load_session(chat_id)
+            s["state"] = "await_upload"
+            storage.save_session(chat_id, s)
+
+        self.jobs.submit(work, on_done=done, on_error=failed)
+
+    def deliver(self, chat_id, lang, key, result: dict):
+        spec = get_tool(key)
+        report = result.get("report", {})
+        status = report.get("status", "ok")
+        if status.startswith("fail"):
+            self.client.send_message(
+                chat_id, t(lang, "failed",
+                           reason="; ".join(report.get("warnings", ["QA failed"]))[:200]))
+        preview = result.get("preview")
+        if preview and os.path.isfile(preview):
+            self.client.send_photo(chat_id, preview,
+                                   caption=t(lang, "done"))
+        warnings = [w for w in report.get("warnings", []) if w]
+        if warnings:
+            self.client.send_message(
+                chat_id, t(lang, "warnings_note",
+                           warnings="\n".join("• " + w for w in warnings[:4])))
+        for f in result.get("files", []):
+            p = f.get("path")
+            if p and os.path.isfile(p) and p != preview:
+                self.client.send_document(chat_id, p, caption=f.get("label"))
+        name = (spec.name_ar if lang == "ar" else spec.name_en) if spec else key
+        self.client.send_message(
+            chat_id, f"✅ {name}",
+            reply_markup=kb([[(t(lang, "another"), "another")],
+                             [(t(lang, "main_menu"), "home")]]))
+        s = storage.load_session(chat_id)
+        s["state"] = "await_upload"
+        storage.save_session(chat_id, s)

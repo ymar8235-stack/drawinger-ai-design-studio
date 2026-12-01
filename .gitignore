@@ -1,0 +1,7 @@
+engines/cat2/models/*.task
+engines/cat2/models/*.tflite
+engines/cat2/models/*.onnx
+proof/
+assets/testdata/
+__pycache__/
+*.pyc
