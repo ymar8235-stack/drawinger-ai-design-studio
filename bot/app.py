@@ -107,10 +107,58 @@ class BotApp:
         sess = storage.load_session(chat_id)
         sess.update({"state": "await_upload", "tool": key, "uploads": [],
                      "options": {}})
+        if spec.wizard:
+            sess.update({"state": "wizard", "wstep": 0,
+                         "workdir": storage.new_workdir(chat_id, key)})
+            storage.save_session(chat_id, sess)
+            self.client.send_message(chat_id, f"*{name}*\n{desc}")
+            self.wizard_ask(chat_id, lang, spec, sess)
+            return
         storage.save_session(chat_id, sess)
         rows = [[(t(lang, "back"), f"cat:{spec.category}")], [(t(lang, "home"), "home")]]
         self.client.send_message(chat_id, f"*{name}*\n{desc}\n\n{instr}",
                                  reply_markup=kb(rows))
+
+    # ------------------------------------------------------------- wizard
+    def wizard_ask(self, chat_id, lang, spec, sess):
+        steps = spec.wizard
+        i = sess.get("wstep", 0)
+        if i >= len(steps):
+            sess["state"] = "confirm"
+            storage.save_session(chat_id, sess)
+            opts = sess.get("options", {})
+            lines = [f"• {k}: {v}" for k, v in opts.items() if v]
+            self.client.send_message(
+                chat_id, ("جاهز؟\n" if lang == "ar" else "Ready?\n") + "\n".join(lines),
+                reply_markup=kb(self.confirm_rows(lang, spec, sess)))
+            return
+        st = steps[i]
+        prompt = st["prompt_ar"] if lang == "ar" else st["prompt_en"]
+        rows = []
+        if st["kind"] == "choice":
+            row = []
+            for val, en, ar in st["choices"]:
+                row.append((ar if lang == "ar" else en, f"wz:{st['key']}:{val}"))
+                if len(row) == 2:
+                    rows.append(row); row = []
+            if row:
+                rows.append(row)
+        elif st.get("optional"):
+            rows.append([("تخطي" if lang == "ar" else "Skip", f"wz:{st['key']}:")])
+        rows.append([(t(lang, "home"), "home")])
+        self.client.send_message(chat_id, prompt, reply_markup=kb(rows))
+
+    def wizard_answer(self, chat_id, sess, key, value):
+        spec = get_tool(sess.get("tool"))
+        lang = sess.get("lang", "ar")
+        steps = spec.wizard
+        i = sess.get("wstep", 0)
+        if i >= len(steps) or steps[i]["key"] != key:
+            return
+        sess.setdefault("options", {})[key] = value
+        sess["wstep"] = i + 1
+        storage.save_session(chat_id, sess)
+        self.wizard_ask(chat_id, lang, spec, sess)
 
     # ------------------------------------------------------------- input
     def handle_message(self, msg: dict):
@@ -135,6 +183,14 @@ class BotApp:
             return
 
         state = sess.get("state", "home")
+        if state == "wizard" and sess.get("tool") and text:
+            spec = get_tool(sess["tool"])
+            st = spec.wizard[min(sess.get("wstep", 0), len(spec.wizard) - 1)]
+            if st["kind"] == "text":
+                self.wizard_answer(chat_id, sess, st["key"], text.strip()[:80])
+            else:
+                self.wizard_ask(chat_id, lang, spec, sess)
+            return
         if state == "await_upload" and sess.get("tool"):
             file_id = None
             if msg.get("document"):
@@ -222,6 +278,10 @@ class BotApp:
             self.show_category(chat_id, lang, int(data.split(":")[1]))
         elif data.startswith("tool:"):
             self.show_tool(chat_id, lang, data.split(":", 1)[1])
+        elif data.startswith("wz:"):
+            _, wkey, wval = data.split(":", 2)
+            if sess.get("state") == "wizard":
+                self.wizard_answer(chat_id, sess, wkey, wval)
         elif data.startswith("opt:"):
             _, okey, oval = data.split(":", 2)
             spec = get_tool(sess.get("tool"))
@@ -236,7 +296,8 @@ class BotApp:
                 self.client.edit_message_reply_markup(
                     chat_id, mid, reply_markup=kb(self.confirm_rows(lang, spec, sess)))
         elif data == "run":
-            if sess.get("state") != "confirm" or not sess.get("uploads"):
+            spec0 = get_tool(sess.get("tool"))
+            if sess.get("state") != "confirm" or not (sess.get("uploads") or (spec0 and spec0.wizard)):
                 self.show_home(chat_id, lang)
                 return
             self.start_job(chat_id, sess)

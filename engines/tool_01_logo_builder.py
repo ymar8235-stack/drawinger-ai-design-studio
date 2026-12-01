@@ -50,6 +50,28 @@ PALETTES = {
     "earth": ("#6B4F3A", "#A7B58A", "#D9A441", "#2A1F17", "#F6F0E6"),
     "mono": ("#111111", "#444444", "#888888", "#000000", "#FFFFFF"),
 }
+TOOL = {
+    "number": 1, "key": "logo_builder",
+    "name_en": "AI Logo Builder", "name_ar": "منشئ الشعارات",
+    "desc_en": "Builds a real vector logo from your brand name: 3 concepts, SVG + PDF + "
+               "transparent PNG + black & white. Arabic and English, exact spelling.",
+    "desc_ar": "ينشئ شعارًا فكتور حقيقيًا من اسم علامتك: 3 أفكار، SVG وPDF وPNG شفاف ونسخة أبيض وأسود. "
+               "عربي وإنجليزي بنفس الإملاء الذي تكتبه.",
+    "category": 1, "accepts": ["brief"], "multi_file": False, "options": [],
+    "wizard": [
+        {"key": "name", "kind": "text",
+         "prompt_en": "Type the brand name exactly as it should be spelled (English, Arabic, or both separated by |).",
+         "prompt_ar": "اكتب اسم العلامة بالإملاء المطلوب بالضبط (عربي أو إنجليزي أو الاتنين بينهم |)."},
+        {"key": "industry", "kind": "choice", "choices": INDUSTRIES,
+         "prompt_en": "Pick the industry (sets the colour palette).", "prompt_ar": "اختار المجال (بيحدد الألوان)."},
+        {"key": "style", "kind": "choice", "choices": STYLES,
+         "prompt_en": "Pick the logo style.", "prompt_ar": "اختار نوع الشعار."},
+        {"key": "colour_hex", "kind": "text", "optional": True,
+         "prompt_en": "Want your own main colour? Type a hex code like #FF6600, or tap Skip.",
+         "prompt_ar": "عايز لون أساسي من عندك؟ اكتب كود مثل #FF6600 أو اضغط تخطي."},
+    ],
+}
+
 _HEX = re.compile(r"#?([0-9a-fA-F]{6})\b")
 
 
@@ -254,7 +276,12 @@ def build_concept(style: str, seed: int, latin: str, arabic: str, pal) -> Tuple[
         place_words(W / 2, 380, 1100, 230)
     elif style == "combination":
         place_symbol(330, H / 2, 420)
+        n_sym = len(doc.paths)
         place_words(960, 330 if len(word) > 1 else 420, 640, 170)
+        tw = doc.paths[n_sym:]
+        ys0 = min(q.bounds()[1] for q in tw); ys1 = max(q.bounds()[3] for q in tw)
+        dy = H / 2 - (ys0 + ys1) / 2
+        doc.paths[n_sym:] = [q.transformed(1, 1, 0, dy) for q in tw]
     else:
         size = 220 if style == "minimal" else 440
         place_symbol(W / 2, 330, size)

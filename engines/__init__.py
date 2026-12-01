@@ -27,6 +27,7 @@ class ToolSpec:
     module: object
     options: list
     run: Callable
+    wizard: list = None      # guided text/choice steps for tools with no upload
 
 
 _registry: Optional[Dict[str, ToolSpec]] = None
@@ -51,7 +52,8 @@ def discover(force: bool = False) -> Dict[str, ToolSpec]:
             desc_en=meta["desc_en"], desc_ar=meta["desc_ar"],
             category=meta["category"], accepts=meta.get("accepts", ["image"]),
             multi_file=meta.get("multi_file", False),
-            options=meta.get("options", []), module=module, run=module.run)
+            options=meta.get("options", []), module=module, run=module.run,
+            wizard=meta.get("wizard"))
         reg[spec.key] = spec
     _registry = reg
     return reg
