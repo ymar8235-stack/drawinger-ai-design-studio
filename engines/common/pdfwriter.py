@@ -34,6 +34,36 @@ def write_pdf(doc: VecDoc, file_path: str, title: str = "") -> str:
     c = _canvas.Canvas(file_path, pagesize=(doc.width, doc.height))
     if title:
         c.setTitle(title)
+    _draw_page(c, doc)
+    c.save()
+    return file_path
+
+
+def write_pdf_pages(pages, file_path: str, title: str = "") -> str:
+    """Multi-page PDF. Each page is a VecDoc (vector) or ('image', png_path) for a raster page."""
+    c = None
+    for pg in pages:
+        if isinstance(pg, tuple):
+            from PIL import Image
+            w, hh = Image.open(pg[1]).size
+            size = (w, hh)
+        else:
+            size = (pg.width, pg.height)
+        if c is None:
+            c = _canvas.Canvas(file_path, pagesize=size)
+            if title:
+                c.setTitle(title)
+        c.setPageSize(size)
+        if isinstance(pg, tuple):
+            c.drawImage(pg[1], 0, 0, width=size[0], height=size[1])
+            c.showPage()
+        else:
+            _draw_page(c, pg)
+    c.save()
+    return file_path
+
+
+def _draw_page(c, doc):
     h = doc.height
     if doc.background is not None:
         _set_fill(c, doc.background)
@@ -71,5 +101,3 @@ def write_pdf(doc: VecDoc, file_path: str, title: str = "") -> str:
             _set_stroke(c, p.stroke, p.stroke_width)
         c.drawPath(path, stroke=do_stroke, fill=do_fill)
     c.showPage()
-    c.save()
-    return file_path

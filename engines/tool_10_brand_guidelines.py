@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import shutil
-import subprocess
 import zipfile
 from typing import Dict, List
 
@@ -419,10 +417,8 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
     page_pdfs.append(mock_pdf)
     page_pngs.append(mock_png)
     final = os.path.join(workdir, "BRAND_GUIDELINES.pdf")
-    if shutil.which("pdfunite"):
-        subprocess.run(["pdfunite"] + page_pdfs + [final], check=True)
-    else:
-        raise RuntimeError("pdfunite is not available to join the pages")
+    from .common import pdfwriter
+    pdfwriter.write_pdf_pages([pg for _, pg in pages] + [("image", mock_png)], final, title="Brand Guidelines")
     qa = export.qa_exports([{"path": final, "label": "BRAND_GUIDELINES.pdf", "kind": "pdf"}])
     warnings += qa["warnings"]
     P = c.pal
