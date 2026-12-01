@@ -185,10 +185,22 @@ class BotApp:
         sess["workdir"] = workdir
         sess["state"] = "confirm"
         storage.save_session(chat_id, sess)
-        rows = [[("▶ " + ("ابدأ" if lang == "ar" else "Start"), "run")],
-                [(t(lang, "cancel"), f"tool:{key}")]]
         self.client.send_message(chat_id, t(lang, "file_received", detail=detail),
-                                 reply_markup=kb(rows))
+                                 reply_markup=kb(self.confirm_rows(lang, spec, sess)))
+
+    def confirm_rows(self, lang, spec, sess):
+        opts = sess.get("options") or {}
+        rows = []
+        for o in getattr(spec, "options", []):
+            cur = opts.get(o["key"], o["default"])
+            row = []
+            for val, en, ar in o["choices"]:
+                mark = "● " if val == cur else "○ "
+                row.append((mark + (ar if lang == "ar" else en), f"opt:{o['key']}:{val}"))
+            rows.append(row)
+        rows.append([("▶ " + ("ابدأ" if lang == "ar" else "Start"), "run")])
+        rows.append([(t(lang, "cancel"), f"tool:{spec.key}")])
+        return rows
 
     # ------------------------------------------------------------- callbacks
     def handle_callback(self, cb: dict):
@@ -210,6 +222,19 @@ class BotApp:
             self.show_category(chat_id, lang, int(data.split(":")[1]))
         elif data.startswith("tool:"):
             self.show_tool(chat_id, lang, data.split(":", 1)[1])
+        elif data.startswith("opt:"):
+            _, okey, oval = data.split(":", 2)
+            spec = get_tool(sess.get("tool"))
+            if spec is not None and sess.get("state") == "confirm":
+                for o in spec.options:
+                    if o["key"] == okey:
+                        for val, _, _ in o["choices"]:
+                            if str(val) == oval:
+                                sess.setdefault("options", {})[okey] = val
+                storage.save_session(chat_id, sess)
+                mid = cb["message"].get("message_id")
+                self.client.edit_message_reply_markup(
+                    chat_id, mid, reply_markup=kb(self.confirm_rows(lang, spec, sess)))
         elif data == "run":
             if sess.get("state") != "confirm" or not sess.get("uploads"):
                 self.show_home(chat_id, lang)

@@ -15,6 +15,12 @@ TOOL = {
                "الحفاظ الكامل على الملمس الطبيعي (من غير تأثير بلاستيكي)، "
                "وتحسين إضاءة الوجه. وضع طبيعي أو تجاري.",
     "category": 2, "accepts": ["image"], "multi_file": False,
+    "options": [
+        {"key": "mode", "default": "natural", "label_en": "Mode", "label_ar": "الوضع",
+         "choices": [("natural", "Natural", "طبيعي"), ("commercial", "Commercial", "تجاري")]},
+        {"key": "intensity", "default": 65, "label_en": "Intensity", "label_ar": "الشدة",
+         "choices": [(35, "Light", "خفيف"), (65, "Medium", "متوسط"), (90, "Strong", "قوي")]},
+    ],
 }
 
 

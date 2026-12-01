@@ -25,6 +25,7 @@ class ToolSpec:
     accepts: List[str]       # input kinds: image, svg, brief, logo
     multi_file: bool
     module: object
+    options: list
     run: Callable
 
 
@@ -50,7 +51,7 @@ def discover(force: bool = False) -> Dict[str, ToolSpec]:
             desc_en=meta["desc_en"], desc_ar=meta["desc_ar"],
             category=meta["category"], accepts=meta.get("accepts", ["image"]),
             multi_file=meta.get("multi_file", False),
-            module=module, run=module.run)
+            options=meta.get("options", []), module=module, run=module.run)
         reg[spec.key] = spec
     _registry = reg
     return reg
