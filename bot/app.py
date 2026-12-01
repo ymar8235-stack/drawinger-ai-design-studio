@@ -176,7 +176,12 @@ class BotApp:
         except validation.ValidationError as exc:
             self.client.send_message(chat_id, t(lang, "bad_file", reason=str(exc)))
             return
-        sess["uploads"] = [dest]
+        # normalise the file name: engines key behaviour off the extension
+        ext = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png", "webp": ".webp",
+               "svg": ".svg"}[info.kind]
+        final = dest + ext
+        os.replace(dest, final)
+        sess["uploads"] = [final]
         sess["workdir"] = workdir
         sess["state"] = "confirm"
         storage.save_session(chat_id, sess)
