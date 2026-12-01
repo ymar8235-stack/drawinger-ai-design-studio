@@ -39,7 +39,7 @@ def run_tool_e2e(tool_key: str, cat: int, upload_path: str, lang="ar",
     client.feed_callback(f"tool:{tool_key}")
     app.poll_once()
 
-    client.feed_photo(upload_path)
+    (client.feed_document(upload_path) if upload_path.endswith(".svg") else client.feed_photo(upload_path))
     app.poll_once()
     assert any("وصل" in x or "received" in x for x in client.texts()), \
         "file-received message missing"

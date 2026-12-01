@@ -34,7 +34,31 @@ def _fill_mask(polys, w, h) -> np.ndarray:
     return acc != 0
 
 
-def render(doc: VecDoc, scale: float = 1.0, out_size=None) -> Image.Image:
+def render(doc: VecDoc, scale: float = 1.0, out_size=None, ss: int = None) -> Image.Image:
+    """Render with 2x2 supersampling (anti-aliased edges) when the result is small
+    enough for the 2 GB budget; premultiplied averaging keeps transparent edges clean."""
+    if out_size is not None:
+        W0, H0 = out_size
+        scale = min(W0 / doc.width, H0 / doc.height)
+    if ss is None:
+        fw, fh = doc.width * scale, doc.height * scale
+        ss = 2 if fw * fh <= 4_000_000 else 1
+    if ss > 1:
+        big = _render1(doc, scale * ss)
+        a = np.asarray(big, dtype=np.float32)
+        h2, w2 = (a.shape[0] // ss) * ss, (a.shape[1] // ss) * ss
+        a = a[:h2, :w2]
+        al = a[..., 3:4] / 255.0
+        pm = np.concatenate([a[..., :3] * al, a[..., 3:4]], axis=2)
+        pm = pm.reshape(h2 // ss, ss, w2 // ss, ss, 4).mean(axis=(1, 3))
+        alpha = pm[..., 3:4]
+        rgb = np.where(alpha > 0, pm[..., :3] / np.maximum(alpha / 255.0, 1e-6), 0)
+        out = np.concatenate([np.clip(rgb, 0, 255), alpha], axis=2).astype(np.uint8)
+        return Image.fromarray(out, "RGBA")
+    return _render1(doc, scale)
+
+
+def _render1(doc: VecDoc, scale: float = 1.0, out_size=None) -> Image.Image:
     if out_size is not None:
         W, H = out_size
         scale = min(W / doc.width, H / doc.height)
