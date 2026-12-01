@@ -119,7 +119,7 @@ def _flat_colours(pix: np.ndarray, merge: float = 26.0, min_share: float = 0.008
                     if not d.any():
                         continue
                     t = np.clip(np.dot(C - A, d) / np.dot(d, d), 0, 1)
-                    if np.linalg.norm(A + t * d - C) < 14 and 0.1 < t < 0.9:
+                    if np.linalg.norm(A + t * d - C) < 24 and 0.1 < t < 0.9:
                         blend = True
         if not blend:
             keep.append((c, sh))
