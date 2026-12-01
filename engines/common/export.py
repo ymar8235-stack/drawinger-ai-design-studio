@@ -14,6 +14,7 @@ def export_all(doc: VecDoc, workdir: str, base: str,
                title: str = "", jpg_background=(255, 255, 255)) -> List[dict]:
     """Export a VecDoc to the requested formats. Returns file records."""
     out: List[dict] = []
+    os.makedirs(workdir, exist_ok=True)
     label_map = {
         "svg": f"{base}.svg", "pdf": f"{base}.pdf", "png": f"{base}_PREVIEW.png",
         "jpg": f"{base}.jpg", "jpeg": f"{base}.jpeg", "webp": f"{base}.webp",
