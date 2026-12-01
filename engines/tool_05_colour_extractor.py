@@ -336,7 +336,7 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
 
     cols, nuniq = _flat_colours(pix)
     mode = "exact (flat artwork)"
-    if len(cols) > 8 or nuniq > 150:
+    if len(cols) > 8 or sum(s for _, s in cols) < 0.9:
         # photo / gradient artwork: cluster instead of counting exact colours
         cols = sorted(_kmeans(pix, 6), key=lambda t: -t[1])
         mode = "clustered (image has many shades)"
