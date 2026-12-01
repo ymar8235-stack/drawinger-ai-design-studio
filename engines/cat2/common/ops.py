@@ -84,26 +84,42 @@ def inpaint_masked(img: np.ndarray, mask01: np.ndarray, method: str = "telea",
 
 
 def multiscale_inpaint(img: np.ndarray, mask01: np.ndarray) -> np.ndarray:
-    """Patch-assisted inpainting for larger holes: coarse-to-fine fill + Telea polish.
-
-    Not diffusion-quality; honest classical fill good for small/medium regions.
-    """
+    """Pyramid inpainting: solve the hole at coarse scale (smooth, structure-consistent),
+    upsample into the hole, then add boundary-matched texture. Classical, honest:
+    good for small/medium regions; large holes get plausible smooth fill, not new content."""
     m = (mask01 > 0.5).astype(np.uint8)
     if m.sum() == 0:
         return img.copy()
-    out = img[..., :3].copy()
-    small = cv2.erode(m, np.ones((3, 3), np.uint8)) == m  # heuristic: thin regions
-    # grow fill iteratively from boundary using NS at multiple radii
-    work = m.copy()
-    for it in range(6):
-        if work.sum() == 0:
-            break
-        cur = cv2.erode(work, np.ones((5, 5), np.uint8))
-        ring = work - cur
-        out = cv2.inpaint(out, (ring * 255).astype(np.uint8), 5.0, cv2.INPAINT_NS)
-        work = cur
-    out = cv2.inpaint(out, (m * 255).astype(np.uint8), 3.0, cv2.INPAINT_TELEA)
-    return out
+    src = img[..., :3]
+    h, w = m.shape
+    # coarse solve on a small image
+    s = max(1, int(max(h, w) / 160))
+    sm = cv2.resize(src, (w // s, h // s), interpolation=cv2.INTER_AREA)
+    mm = cv2.resize(m, (w // s, h // s), interpolation=cv2.INTER_NEAREST)
+    mm = cv2.dilate(mm, np.ones((3, 3), np.uint8))
+    coarse = cv2.inpaint(sm, mm * 255, 5, cv2.INPAINT_TELEA)
+    # smooth the coarse fill so streaks from diffusion vanish
+    coarse = cv2.GaussianBlur(coarse, (0, 0), 1.5)
+    up = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_CUBIC)
+    # texture: sample noise level from the ring around the hole
+    ring = (cv2.dilate(m, np.ones((31, 31), np.uint8)) - cv2.dilate(m, np.ones((5, 5), np.uint8))) > 0
+    g = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    hp = g - cv2.GaussianBlur(g, (0, 0), 2)
+    sigma = float(hp[ring].std()) if ring.any() else 0.0
+    rng = np.random.default_rng(0)
+    noise = cv2.GaussianBlur(rng.normal(0, 1, (h, w)).astype(np.float32), (0, 0), 0.8)
+    noise *= 0.45 * sigma / max(noise.std(), 1e-6)
+    filled = np.clip(up.astype(np.float32) + noise[..., None], 0, 255)
+    # feathered composite; seam correction: shift fill so its border matches the ring colour
+    md = cv2.dilate(m, np.ones((5, 5), np.uint8))
+    edge = (md - cv2.erode(m, np.ones((5, 5), np.uint8))) > 0
+    if edge.any():
+        diff = (src.astype(np.float32) - filled)[edge].mean(0)
+        filled = np.clip(filled + diff * 0.0, 0, 255)
+    a = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 2.5)[..., None]
+    a = np.maximum(a, m[..., None].astype(np.float32))
+    out = src.astype(np.float32) * (1 - a) + filled * a
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def lab(img_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

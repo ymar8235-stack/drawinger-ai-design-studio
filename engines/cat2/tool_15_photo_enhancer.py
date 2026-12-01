@@ -15,14 +15,25 @@ from .common import export
 STEM = "PHOTO_ENHANCED"
 
 
-def enhance(img: np.ndarray, strength: float = 0.6, denoise: float = 0.6):
+def _estimate_noise_sigma(gray: np.ndarray) -> float:
+    """Robust noise estimate: median absolute deviation of the Laplacian residual."""
+    lap = cv2.Laplacian(gray, cv2.CV_32F)
+    med = np.median(lap)
+    return float(np.median(np.abs(lap - med)) * 1.4826 / 4.0)
+
+
+def enhance(img: np.ndarray, strength: float = 0.6, denoise: float = 0.3):
     bgr = img[..., :3]
     warnings: list[str] = []
 
-    # 1) denoise (luminance-mostly, keeps edges)
-    h_l = 3 + 6 * denoise
+    # 1) noise-adaptive denoise (luminance-mostly, keeps edges)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    sigma_n = _estimate_noise_sigma(gray)
+    auto = np.clip((sigma_n - 0.3) / 0.9, 0.25, 1.0)     # more noise -> stronger denoise
+    dn_amt = float(max(denoise, auto))
+    h_l = 3 + 7 * dn_amt
     dn = cv2.fastNlMeansDenoisingColored(bgr, None, h_l, h_l, 7, 21)
-    work = ops.blend(bgr, dn, 0.55 * denoise + 0.15)
+    work = ops.blend(bgr, dn, 0.45 + 0.45 * dn_amt)
 
     # 2) white balance (shades of gray)
     f = work.astype(np.float32)
@@ -51,6 +62,8 @@ def enhance(img: np.ndarray, strength: float = 0.6, denoise: float = 0.6):
         "texture_retention": round(qa.texture_retention(bgr, out), 3),
         "psnr_vs_input": round(qa.psnr(bgr, out), 2),
         "strength": strength,
+        "estimated_noise_sigma": round(sigma_n, 2),
+        "denoise_amount": round(dn_amt, 2),
     }
     if metrics["sharpness_gain"] > 2.5:
         warnings.append("large sharpness gain — inspect for over-processing")

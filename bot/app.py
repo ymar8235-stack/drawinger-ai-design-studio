@@ -104,6 +104,10 @@ class BotApp:
         name = spec.name_ar if lang == "ar" else spec.name_en
         accepts_svg = "svg" in spec.accepts
         instr = t(lang, "send_file_svg" if accepts_svg else "send_file_image")
+        meta = getattr(spec.module, "TOOL", {})
+        note = meta.get("note_ar" if lang == "ar" else "note_en")
+        if note:
+            instr = note + "\n\n" + instr
         sess = storage.load_session(chat_id)
         sess.update({"state": "await_upload", "tool": key, "uploads": [],
                      "options": {}})
@@ -237,7 +241,18 @@ class BotApp:
                "svg": ".svg"}[info.kind]
         final = dest + ext
         os.replace(dest, final)
-        sess["uploads"] = [final]
+        if spec.multi_file:
+            cap = int(getattr(spec.module, "TOOL", {}).get("max_files", 3))
+            prev = list(sess.get("uploads") or [])
+            if len(prev) >= cap:
+                self.client.send_message(chat_id, ("وصلت للحد الأقصى من الملفات (%d). اضغط ابدأ." if lang == "ar"
+                                                   else "File limit reached (%d). Press Start.") % cap,
+                                         reply_markup=kb(self.confirm_rows(lang, spec, sess)))
+                return
+            sess["uploads"] = prev + [final]
+            detail += (f"  ({len(sess['uploads'])}/{cap})")
+        else:
+            sess["uploads"] = [final]
         sess["workdir"] = workdir
         sess["state"] = "confirm"
         storage.save_session(chat_id, sess)
