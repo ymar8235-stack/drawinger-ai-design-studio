@@ -12,13 +12,13 @@ from typing import Dict, List, Optional, Tuple
 
 import uharfbuzz as hb
 from fontTools.pens.cu2quPen import Cu2QuPen
-from fontTools.pens.recordingPen import RecordingPen
+from fontTools.pens.recordingPen import DecomposingRecordingPen, RecordingPen
 from fontTools.ttLib import TTFont
 
 from .vecdoc import Seg, VPath
 
 _FONT_DIRS = [
-    "/usr/share/fonts",
+    "/usr/share/fonts", "/usr/share/fonts/truetype",
     os.path.expanduser("~/.fonts"),
     os.path.join(os.path.dirname(__file__), "..", "..", "assets", "fonts"),
 ]
@@ -98,12 +98,14 @@ class _OutlineRecorder:
     """Records glyph outline as pure cubic segments (TrueType quadratics are
     converted by Cu2QuPen), mapped into doc units (y-down)."""
 
-    def __init__(self):
-        self.rec = RecordingPen()
+    def __init__(self, glyph_set=None):
+        # Decompose composite glyphs (Arabic dots/hamza are components)
+        self.rec = DecomposingRecordingPen(glyph_set) if glyph_set is not None else RecordingPen()
         self.pen = Cu2QuPen(self.rec, max_err=1.0)
 
     def to_segments(self, scale: float, ox: float, oy: float) -> List[Seg]:
         segs: List[Seg] = []
+        cur = start = (0, 0)
         for op, args in self.rec.value:
             if op == "moveTo":
                 (x, y), = args
@@ -116,9 +118,47 @@ class _OutlineRecorder:
                 segs.append(('C', ox + c1x * scale, oy - c1y * scale,
                              ox + c2x * scale, oy - c2y * scale,
                              ox + x * scale, oy - y * scale))
+            elif op == "qCurveTo":
+                segs.extend(self._quad_run(args, cur, start, scale, ox, oy))
             elif op == "closePath":
                 segs.append(('Z',))
+            if op == "moveTo":
+                cur = start = args[0]
+            elif op in ("lineTo",):
+                cur = args[0]
+            elif op == "curveTo":
+                cur = args[-1]
+            elif op == "qCurveTo":
+                cur = args[-1] if args[-1] is not None else start
         return segs
+
+    @staticmethod
+    def _quad_run(args, cur, start, scale, ox, oy):
+        """TrueType qCurveTo: off-curve points with implied on-curve midpoints."""
+        pts = list(args)
+        if pts[-1] is None:  # closed contour with no on-curve point
+            offs = pts[:-1]
+            first_on = ((offs[-1][0] + offs[0][0]) / 2, (offs[-1][1] + offs[0][1]) / 2)
+            cur = first_on
+            end = first_on
+        else:
+            offs, end = pts[:-1], pts[-1]
+        out = []
+
+        def conv(pt):
+            return (ox + pt[0] * scale, oy - pt[1] * scale)
+        seq = []
+        for i, o in enumerate(offs):
+            seq.append((o, ((o[0] + offs[i + 1][0]) / 2, (o[1] + offs[i + 1][1]) / 2)
+                        if i + 1 < len(offs) else end))
+        c = cur
+        for ctrl, on in seq:
+            q1 = (c[0] + 2 / 3 * (ctrl[0] - c[0]), c[1] + 2 / 3 * (ctrl[1] - c[1]))
+            q2 = (on[0] + 2 / 3 * (ctrl[0] - on[0]), on[1] + 2 / 3 * (ctrl[1] - on[1]))
+            a, b, d = conv(q1), conv(q2), conv(on)
+            out.append(('C', a[0], a[1], b[0], b[1], d[0], d[1]))
+            c = on
+        return out
 
 
 def text_outlines(text: str, font_key: Optional[str], size: float,
@@ -164,7 +204,7 @@ def text_outlines(text: str, font_key: Optional[str], size: float,
             gname = None
         if gname and gname in glyph_set:
             glyph = glyph_set[gname]
-            rec = _OutlineRecorder()
+            rec = _OutlineRecorder(glyph_set)
             try:
                 glyph.draw(rec.pen)
             except Exception:

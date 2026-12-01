@@ -14,7 +14,7 @@ from .vecdoc import VecDoc
 
 
 def _fill_mask(polys, w, h) -> np.ndarray:
-    acc = np.zeros((h, w), dtype=bool)
+    acc = np.zeros((h, w), dtype=np.int16)  # winding number (nonzero rule, same as SVG/PDF)
     for poly in polys:
         if len(poly) < 3:
             continue
@@ -26,8 +26,12 @@ def _fill_mask(polys, w, h) -> np.ndarray:
         tmp = Image.new("L", (x1 - x0, y1 - y0), 0)
         dr = ImageDraw.Draw(tmp)
         dr.polygon([(float(x - x0), float(y - y0)) for x, y in poly], fill=255)
-        acc[y0:y1, x0:x1] ^= np.array(tmp, dtype=bool)
-    return acc
+        area = 0.0
+        for i in range(len(poly) - 1):
+            area += poly[i][0] * poly[i + 1][1] - poly[i + 1][0] * poly[i][1]
+        area += poly[-1][0] * poly[0][1] - poly[0][0] * poly[-1][1]
+        acc[y0:y1, x0:x1] += (1 if area > 0 else -1) * np.array(tmp, dtype=np.int16) // 255
+    return acc != 0
 
 
 def render(doc: VecDoc, scale: float = 1.0, out_size=None) -> Image.Image:

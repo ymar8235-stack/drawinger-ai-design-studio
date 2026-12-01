@@ -170,16 +170,20 @@ class VPath:
             n = len(pts)
             if n < 2:
                 continue
-            new = [('M', pts[0][0][0], pts[0][0][1])]
-            for i in range(n):
-                src = pts[(i + 1) % n][1]  # segment arriving at next point
-                tgt = pts[i][0]
-                if src is None:
-                    continue
+            P = [pt[0] for pt in pts]
+            if closed:
+                new = [('M', P[0][0], P[0][1])]
+                if P[n - 1] != P[0]:
+                    new.append(('L', P[n - 1][0], P[n - 1][1]))  # reversed implicit closing edge
+                order = range(n - 1, 0, -1)
+            else:
+                new = [('M', P[n - 1][0], P[n - 1][1])]
+                order = range(n - 1, 0, -1)
+            for k in order:
+                src, tgt = pts[k][1], P[k - 1]
                 if src[0] == 'L':
                     new.append(('L', tgt[0], tgt[1]))
                 elif src[0] == 'Q':
-                    # reverse quadratic: control stays, endpoints swap
                     new.append(('Q', src[1], src[2], tgt[0], tgt[1]))
                 elif src[0] == 'C':
                     new.append(('C', src[3], src[4], src[1], src[2], tgt[0], tgt[1]))
