@@ -1,0 +1,11 @@
+services:
+  drawinger:
+    build: .
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN}
+    volumes:
+      - drawinger-data:/data
+    mem_limit: 2g
+volumes:
+  drawinger-data:
