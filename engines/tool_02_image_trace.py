@@ -72,8 +72,8 @@ def _quantize(img: np.ndarray, max_colors: int):
 
     # assign every opaque pixel to nearest palette colour (vectorised chunks)
     coords = np.argwhere(opaque)
-    vals = rgb[opaque].astype(np.int16)
-    pal = palette_rgb.astype(np.int16)
+    vals = rgb[opaque].astype(np.int32)
+    pal = palette_rgb.astype(np.int32)
     best = np.zeros(len(vals), np.int32)
     bestd = np.full(len(vals), 1 << 30, np.int64)
     for ci, c in enumerate(pal):
@@ -154,6 +154,7 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
     epsilon_frac = float(options.get("simplify", 0.0022))
     remove_bg = bool(options.get("remove_background", True))
 
+    img_orig = img.copy()
     labels, colors = _quantize(img, max_colors)
     real_colors = [c for c in colors if c[3] > 0]
 
@@ -287,7 +288,11 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
                 qimg[labels == ci] = (0, 0, 0, 0)
     from .common.raster import render as _render
     rendered = np.array(_render(doc, scale=1.0))
-    cmp_m = qa_mod.compare_rasters(qimg, rendered)
+    # independent QA: compare against the ORIGINAL pixels (both flattened on white)
+    def _flat(a):
+        al = a[..., 3:4].astype(float) / 255.0
+        return (a[..., :3] * al + 255 * (1 - al)).astype(np.uint8)
+    cmp_m = qa_mod.compare_rasters(_flat(img_orig), _flat(rendered))
     metrics["vector_vs_quantised"] = cmp_m
     if cmp_m["mean_abs_diff"] > 14:
         warnings.append(
