@@ -195,7 +195,8 @@ class BotApp:
             else:
                 self.wizard_ask(chat_id, lang, spec, sess)
             return
-        if state == "await_upload" and sess.get("tool"):
+        if sess.get("tool") and (state == "await_upload" or (
+                state == "confirm" and (get_tool(sess["tool"]) or object).__dict__.get("multi_file"))):
             file_id = None
             if msg.get("document"):
                 file_id = msg["document"]["file_id"]
