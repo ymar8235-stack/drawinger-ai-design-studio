@@ -191,7 +191,8 @@ def page_min_variations(c):
     y = sec(d, "5  Minimum size", 100, 210, P["primary"])
     x = 100
     for w, lab in ((300, "Large 300 px"), (200, "Standard 200 px"), (140, "Small 140 px"), (96, "Minimum 96 px (full logo)")):
-        pl = _fit_into(c.full, x, y + 20, w, 120)
+        pl = _fit_into(c.full, x, 0, w * 0.5, 1000)
+        pl = [q.transformed(1, 1, 0, y + 20 - _bounds(pl)[1]) for q in pl]
         for p in pl:
             d.add(p)
         label(d, lab, x, y + 190, 17, max_w=320)
@@ -365,7 +366,7 @@ def page_social_stationery(c, items):
     _embed(d, items["LETTERHEAD"], 400, y2, 220)
     _embed(d, items["ENVELOPE"], 670, y2, 330)
     # packaging at right of social
-    _embed(d, items["PACKAGING_FRONT"], 900, y, 600)
+    _embed(d, items["PACKAGING_FRONT"], 1000, y, 420)
     return d
 
 
