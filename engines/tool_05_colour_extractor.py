@@ -106,7 +106,24 @@ def _flat_colours(pix: np.ndarray, merge: float = 26.0, min_share: float = 0.008
     res = [(tuple(int(round(v)) for v in g[0]), g[1] / total) for g in groups
            if g[1] / total >= min_share]
     res.sort(key=lambda t: -t[1])
-    return res, len(vals)
+    # drop anti-alias blends: small colours lying on the line between two bigger ones
+    keep = []
+    for i, (c, sh) in enumerate(res):
+        blend = False
+        if sh < 0.02:
+            big = [r for r in res if r[1] > sh * 2]
+            for a in range(len(big)):
+                for b in range(a + 1, len(big)):
+                    A, B, C = np.array(big[a][0], float), np.array(big[b][0], float), np.array(c, float)
+                    d = B - A
+                    if not d.any():
+                        continue
+                    t = np.clip(np.dot(C - A, d) / np.dot(d, d), 0, 1)
+                    if np.linalg.norm(A + t * d - C) < 14 and 0.1 < t < 0.9:
+                        blend = True
+        if not blend:
+            keep.append((c, sh))
+    return keep, len(vals)
 
 
 def _sat(c: RGB) -> float:
