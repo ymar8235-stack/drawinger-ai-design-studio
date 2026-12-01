@@ -46,6 +46,22 @@ _CANDIDATES = [
     FontInfo("dejavu-sans-regular", "DejaVu Sans", "dejavu/DejaVuSans.ttf", "latin", "sans", "regular"),
     FontInfo("dejavu-serif", "DejaVu Serif", "dejavu/DejaVuSerif-Bold.ttf", "latin", "serif", "bold"),
     FontInfo("liberation-sans", "Liberation Sans", "liberation/LiberationSans-Bold.ttf", "latin", "sans", "bold"),
+    FontInfo("poppins-regular", "Poppins", "google/Poppins-Regular.ttf", "latin", "sans", "regular"),
+    FontInfo("poppins-semibold", "Poppins", "google/Poppins-SemiBold.ttf", "latin", "sans", "semibold"),
+    FontInfo("poppins-bold", "Poppins", "google/Poppins-Bold.ttf", "latin", "sans", "bold"),
+    FontInfo("dm-serif-display", "DM Serif Display", "google/DMSerifDisplay-Regular.ttf", "latin", "serif", "regular"),
+    FontInfo("pt-serif-regular", "PT Serif", "google/PT_Serif-Web-Regular.ttf", "latin", "serif", "regular"),
+    FontInfo("pt-serif-bold", "PT Serif", "google/PT_Serif-Web-Bold.ttf", "latin", "serif", "bold"),
+    FontInfo("bebas-neue", "Bebas Neue", "google/BebasNeue-Regular.ttf", "latin", "display", "regular"),
+    FontInfo("tajawal-regular", "Tajawal", "google/Tajawal-Regular.ttf", "arabic", "sans", "regular"),
+    FontInfo("tajawal-medium", "Tajawal", "google/Tajawal-Medium.ttf", "arabic", "sans", "medium"),
+    FontInfo("tajawal-bold", "Tajawal", "google/Tajawal-Bold.ttf", "arabic", "sans", "bold"),
+    FontInfo("amiri-regular", "Amiri", "google/Amiri-Regular.ttf", "arabic", "naskh", "regular"),
+    FontInfo("amiri-bold", "Amiri", "google/Amiri-Bold.ttf", "arabic", "naskh", "bold"),
+    FontInfo("almarai-regular", "Almarai", "google/Almarai-Regular.ttf", "arabic", "sans", "regular"),
+    FontInfo("almarai-bold", "Almarai", "google/Almarai-Bold.ttf", "arabic", "sans", "bold"),
+    FontInfo("plex-arabic-regular", "IBM Plex Sans Arabic", "google/IBMPlexSansArabic-Regular.ttf", "arabic", "sans", "regular"),
+    FontInfo("plex-arabic-bold", "IBM Plex Sans Arabic", "google/IBMPlexSansArabic-Bold.ttf", "arabic", "sans", "bold"),
 ]
 
 _cache: Dict[str, Tuple[TTFont, object]] = {}

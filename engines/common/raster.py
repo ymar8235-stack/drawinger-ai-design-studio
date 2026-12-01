@@ -13,25 +13,42 @@ from PIL import Image, ImageDraw
 from .vecdoc import VecDoc
 
 
-def _fill_mask(polys, w, h) -> np.ndarray:
-    acc = np.zeros((h, w), dtype=np.int16)  # winding number (nonzero rule, same as SVG/PDF)
-    for poly in polys:
-        if len(poly) < 3:
-            continue
+def _fill_mask_local(polys, w, h):
+    """Winding-number fill restricted to the polygons' bounding box.
+    Returns (mask, x0, y0, x1, y1) or None when nothing is visible."""
+    good = [pl for pl in polys if len(pl) >= 3]
+    if not good:
+        return None
+    allx = [p[0] for pl in good for p in pl]
+    ally = [p[1] for pl in good for p in pl]
+    bx0 = max(0, int(min(allx))); by0 = max(0, int(min(ally)))
+    bx1 = min(w, int(max(allx)) + 2); by1 = min(h, int(max(ally)) + 2)
+    if bx1 - bx0 < 1 or by1 - by0 < 1:
+        return None
+    acc = np.zeros((by1 - by0, bx1 - bx0), dtype=np.int16)
+    for poly in good:
         xs = [p[0] for p in poly]; ys = [p[1] for p in poly]
-        x0 = max(0, int(min(xs))); y0 = max(0, int(min(ys)))
-        x1 = min(w, int(max(xs)) + 2); y1 = min(h, int(max(ys)) + 2)
+        x0 = max(bx0, int(min(xs))); y0 = max(by0, int(min(ys)))
+        x1 = min(bx1, int(max(xs)) + 2); y1 = min(by1, int(max(ys)) + 2)
         if x1 - x0 < 1 or y1 - y0 < 1:
             continue
         tmp = Image.new("L", (x1 - x0, y1 - y0), 0)
-        dr = ImageDraw.Draw(tmp)
-        dr.polygon([(float(x - x0), float(y - y0)) for x, y in poly], fill=255)
+        ImageDraw.Draw(tmp).polygon([(float(x - x0), float(y - y0)) for x, y in poly], fill=255)
         area = 0.0
         for i in range(len(poly) - 1):
             area += poly[i][0] * poly[i + 1][1] - poly[i + 1][0] * poly[i][1]
         area += poly[-1][0] * poly[0][1] - poly[0][0] * poly[-1][1]
-        acc[y0:y1, x0:x1] += (1 if area > 0 else -1) * np.array(tmp, dtype=np.int16) // 255
-    return acc != 0
+        acc[y0 - by0:y1 - by0, x0 - bx0:x1 - bx0] += (1 if area > 0 else -1) * np.array(tmp, dtype=np.int16) // 255
+    return acc != 0, bx0, by0, bx1, by1
+
+
+def _fill_mask(polys, w, h) -> np.ndarray:
+    full = np.zeros((h, w), dtype=bool)
+    r = _fill_mask_local(polys, w, h)
+    if r is not None:
+        m, x0, y0, x1, y1 = r
+        full[y0:y1, x0:x1] = m
+    return full
 
 
 def render(doc: VecDoc, scale: float = 1.0, out_size=None, ss: int = None) -> Image.Image:
@@ -78,15 +95,19 @@ def _render1(doc: VecDoc, scale: float = 1.0, out_size=None) -> Image.Image:
             continue
         polys = [[(x * scale, y * scale) for (x, y) in poly]
                  for poly in p.flattened(tol=tol)]
-        mask = _fill_mask(polys, W, H)
+        res = _fill_mask_local(polys, W, H)
+        if res is None:
+            continue
+        mask, x0, y0, x1, y1 = res
         if not mask.any():
             continue
         r, g, b, a = p.fill
         alpha = (a / 255.0) * mask
         inv = 1.0 - alpha
+        sub = base[y0:y1, x0:x1]
         for ch, val in ((0, r), (1, g), (2, b)):
-            base[..., ch] = base[..., ch] * inv + val * alpha
-        base[..., 3] = base[..., 3] * inv + 255.0 * alpha
+            sub[..., ch] = sub[..., ch] * inv + val * alpha
+        sub[..., 3] = sub[..., 3] * inv + 255.0 * alpha
     img = Image.fromarray(base.astype(np.uint8), "RGBA")
     stroke_paths = [p for p in doc.paths if p.stroke is not None and p.segments]
     if stroke_paths:
