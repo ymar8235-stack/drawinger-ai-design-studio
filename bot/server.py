@@ -53,6 +53,17 @@ def serve(token: str, public_url: str, port: int):
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path == "/jobs":
+                try:
+                    from .app import JOBLOG
+                    payload = json.dumps(list(JOBLOG)).encode()
+                except Exception:  # noqa: BLE001
+                    payload = b"[]"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             self._send(200, "Drawinger - AI DESIGN STUDIO is running".encode())
 
         def do_POST(self):

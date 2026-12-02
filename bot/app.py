@@ -6,9 +6,19 @@ changes here). Categories with no engines yet are hidden — no fake buttons.
 """
 from __future__ import annotations
 
+import collections
 import logging
 import os
 import sys
+import time
+
+# Ring buffer of recent job outcomes, exposed at GET /jobs for live verification.
+JOBLOG = collections.deque(maxlen=300)
+
+
+def _joblog(tool, status, **kw):
+    JOBLOG.append({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "tool": tool, "status": status, **kw})
 
 from engines import discover, by_category, get as get_tool
 from . import storage
@@ -386,12 +396,15 @@ class BotApp:
                 self.deliver(chat_id, lang, key, result)
                 log.info("job done chat=%s tool=%s files=%d", chat_id, key,
                          len(result.get("files", [])))
-            except Exception:
+                _joblog(key, "done", files=len(result.get("files", [])))
+            except Exception as exc:
                 log.exception("deliver failed chat=%s tool=%s", chat_id, key)
+                _joblog(key, "deliver_failed", err=str(exc)[:160])
                 raise
 
         def failed(exc):
             log.warning("job failed chat=%s tool=%s err=%s", chat_id, key, str(exc)[:160])
+            _joblog(key, "failed", err=str(exc)[:160])
             reason = str(exc)
             if reason == "oom":
                 self.client.send_message(chat_id, t(lang, "failed_oom"))
@@ -408,6 +421,7 @@ class BotApp:
             s = storage.load_session(chat_id)
             if s.get("state") == "processing":
                 log.warning("job timeout for chat %s tool %s", chat_id, key)
+                _joblog(key, "timeout")
                 self.client.send_message(chat_id, t(lang, "job_timeout"))
                 s["state"] = "await_upload"
                 storage.save_session(chat_id, s)
