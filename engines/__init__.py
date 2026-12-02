@@ -42,7 +42,13 @@ def discover(force: bool = False) -> Dict[str, ToolSpec]:
     for mod in pkgutil.iter_modules([pkg_dir]):
         if not mod.name.startswith("tool_"):
             continue
-        module = importlib.import_module(f"engines.{mod.name}")
+        try:
+            module = importlib.import_module(f"engines.{mod.name}")
+        except Exception as exc:  # missing optional dependency on this host
+            import logging
+            logging.getLogger("drawinger.engines").warning(
+                "skipping %s: %s", mod.name, exc)
+            continue
         meta = getattr(module, "TOOL", None)
         if meta is None or not hasattr(module, "run"):
             continue
