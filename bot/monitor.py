@@ -43,6 +43,14 @@ def get_stats() -> dict:
     return r.json()
 
 
+def site_stats() -> dict:
+    """Website counters (public JSON, plain GET, no key). Raises on failure."""
+    url = os.environ.get("SITE_STATS_URL", "https://drawinger.pages.dev/stats")
+    r = requests.get(url, timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
 def _kill(payload: dict) -> dict:
     r = requests.post(_base() + os.environ.get("MONITOR_KILL_PATH", "/api/kill"),
                       json=payload, headers=_headers(), timeout=TIMEOUT)

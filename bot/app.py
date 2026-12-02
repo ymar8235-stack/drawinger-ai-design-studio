@@ -172,7 +172,33 @@ class BotApp:
             lines.append("النسخ:")
             for v, n in sorted(versions.items()):
                 lines.append(f"• {v}: {n}")
+        lines += self._site_lines()
         self._edit(chat_id, message_id, "\n".join(lines), back_kb())
+
+    @staticmethod
+    def _site_lines() -> list:
+        """Website numbers (visits, button clicks). Never breaks the stats screen."""
+        try:
+            w = monitor.site_stats()
+            t, d = w.get("total") or {}, w.get("today") or {}
+
+            def n(x, k):
+                return int(x.get(k, 0))
+
+            lines = ["", "🌐 الموقع (drawinger.pages.dev):",
+                     f"👁 الزيارات: النهاردة {n(d, 'visits')} | الإجمالي {n(t, 'visits')}",
+                     f"🖱 ضغطات زر تحميل التطبيق: النهاردة {n(d, 'app_clicks')} | الإجمالي {n(t, 'app_clicks')}",
+                     f"📘 ضغطات زر الدليل: النهاردة {n(d, 'guide_clicks')} | الإجمالي {n(t, 'guide_clicks')}",
+                     "(الضغطات مش تحميلات كاملة. التحميلات الحقيقية من GitHub تحت.)"]
+        except Exception:  # noqa: BLE001
+            log.exception("site stats failed")
+            lines = ["", "🌐 الموقع: معرفتش أجيب أرقامه دلوقتي."]
+        try:
+            gh = sum(c for _, _, c in monitor.github_downloads())
+            lines.append(f"⬇️ تحميلات التطبيق الفعلية (GitHub): {gh}")
+        except Exception:  # noqa: BLE001
+            log.exception("github total failed")
+        return lines
 
     def _do_gh(self, chat_id, message_id):
         try:
