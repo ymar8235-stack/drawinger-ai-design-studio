@@ -107,7 +107,7 @@ def composite(subject_paths: list[str], background_path: str | None,
               light_from: str = "top-left", bg_options: dict | None = None):
     warnings: list[str] = []
     if background_path:
-        bg, _ = io.load_image(background_path, max_side=4096)
+        bg, _ = io.load_image(background_path, max_side=io.WORK_MAX_SIDE)
         bg = bg[..., :3]
     else:
         from . import tool_13_background_generator as t13
@@ -119,7 +119,7 @@ def composite(subject_paths: list[str], background_path: str | None,
     placed_alphas = []
     n = len(subject_paths)
     for i, sp in enumerate(subject_paths):
-        simg, _ = io.load_image(sp, max_side=2048)
+        simg, _ = io.load_image(sp, max_side=io.WORK_MAX_SIDE)
         fg, alpha = _extract(simg, human=True)
         if (alpha > 0.5).mean() < 0.005:
             warnings.append(f"subject {i + 1}: weak foreground detection")

@@ -14,6 +14,13 @@ _landmarker = None
 _segmenter = None
 _ort_sessions: dict[str, "object"] = {}
 
+# Low-memory hosts (e.g. Render free 512 MB): U^2-Net cannot fit (session +
+# activations peak ~480-820 MB), so alpha comes from the bundled 16 MB
+# MediaPipe selfie multiclass segmenter instead, and ONNX sessions use
+# thread/arena-thrifty options. Quality note: MediaPipe alpha is good for
+# people and clear subjects, rougher on fine detail than U^2-Net.
+LOW_MEM = os.environ.get("DRAWINGER_LOW_MEM") == "1"
+
 
 def unload():
     """Free all cached models (call between pipeline stages in one process)."""
@@ -143,13 +150,31 @@ def skin_mask(bgr: np.ndarray, face_pts: np.ndarray | None = None,
 def _ort_session(name: str):
     import onnxruntime as ort
     if name not in _ort_sessions:
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = 1
+        so.inter_op_num_threads = 1
+        so.enable_mem_pattern = False
+        so.enable_cpu_mem_arena = False
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
         _ort_sessions[name] = ort.InferenceSession(
-            os.path.join(_MODELS_DIR, name), providers=["CPUExecutionProvider"])
+            os.path.join(_MODELS_DIR, name), sess_options=so,
+            providers=["CPUExecutionProvider"])
     return _ort_sessions[name]
+
+
+def mediapipe_alpha(bgr: np.ndarray) -> np.ndarray:
+    """Low-memory foreground alpha from MediaPipe selfie multiclass (16 MB):
+    foreground = 1 - background confidence, edges softened."""
+    conf = selfie_segment(bgr)
+    a = 1.0 - conf[..., 0]
+    a = cv2.GaussianBlur(a, (0, 0), 2)
+    return np.clip(a, 0, 1).astype(np.float32)
 
 
 def u2net_alpha(bgr: np.ndarray, human: bool = False, input_size: int = 320) -> np.ndarray:
     """Foreground alpha in [0,1] float32 at original resolution (U^2-Net, Apache-2.0)."""
+    if LOW_MEM:
+        return mediapipe_alpha(bgr)
     model = "u2net_human_seg.onnx" if human else "u2net.onnx"
     sess = _ort_session(model)
     img = bgr[..., :3]

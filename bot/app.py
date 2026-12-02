@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 
 from engines import discover, by_category, get as get_tool
 from . import storage
@@ -27,6 +28,8 @@ def kb(rows):
 
 
 class BotApp:
+    JOB_TIMEOUT_S = int(os.environ.get("DRAWINGER_JOB_TIMEOUT_S", "480"))
+
     def __init__(self, client, workers: int = 1):
         self.client = client
         self.jobs = JobQueue(workers=workers)
@@ -172,6 +175,10 @@ class BotApp:
         lang = sess.get("lang", "ar")
 
         text = msg.get("text", "") or ""
+        if sess.get("state") == "processing":
+            # a job is running: never drop the user back to the home menu
+            self.client.send_message(chat_id, t(lang, "still_processing"))
+            return
         if text.startswith("/start"):
             sess["state"] = "home"
             storage.save_session(chat_id, sess)
@@ -337,18 +344,67 @@ class BotApp:
         workdir = sess["workdir"]
         options = dict(sess.get("options") or {})
 
+        low_mem = os.environ.get("DRAWINGER_LOW_MEM") == "1"
+
         def work():
-            return spec.run(uploads, options, workdir)
+            if low_mem:
+                # isolated subprocess: an engine that runs out of memory dies
+                # alone; the bot survives to report it honestly.
+                import json as _json
+                import subprocess as _sp
+                payload = os.path.join(workdir, "payload.json")
+                _json.dump({"uploads": uploads, "options": options,
+                            "workdir": workdir}, open(payload, "w"))
+                try:
+                    proc = _sp.run(
+                        [sys.executable, "-m", "bot.jobrunner", key, payload],
+                        capture_output=True, text=True,
+                        timeout=self.JOB_TIMEOUT_S + 60)
+                except _sp.TimeoutExpired:
+                    raise RuntimeError("timeout")
+                rpath = os.path.join(workdir, "result.json")
+                if os.path.isfile(rpath):
+                    data = _json.load(open(rpath))
+                    if data.get("ok"):
+                        return data["result"]
+                    if data.get("error") == "memory":
+                        raise RuntimeError("oom")
+                    raise RuntimeError(str(data.get("error"))[:200])
+                if proc.returncode in (-9, 137, 3):
+                    raise RuntimeError("oom")
+                tail = (proc.stderr or "").strip().splitlines()
+                raise RuntimeError((tail[-1] if tail else f"exit {proc.returncode}")[:200])
+            try:
+                return spec.run(uploads, options, workdir)
+            finally:
+                pass
 
         def done(result):
             self.deliver(chat_id, lang, key, result)
 
         def failed(exc):
-            self.client.send_message(chat_id, t(lang, "failed", reason=str(exc)[:200]))
+            reason = str(exc)
+            if reason == "oom":
+                self.client.send_message(chat_id, t(lang, "failed_oom"))
+            else:
+                self.client.send_message(chat_id, t(lang, "failed", reason=reason[:200]))
             s = storage.load_session(chat_id)
             s["state"] = "await_upload"
             storage.save_session(chat_id, s)
 
+        def timeout():
+            # job is still churning past the limit: tell the user, free the
+            # session. (The worker thread itself cannot be killed; if the job
+            # later finishes, its result is still delivered.)
+            s = storage.load_session(chat_id)
+            if s.get("state") == "processing":
+                log.warning("job timeout for chat %s tool %s", chat_id, key)
+                self.client.send_message(chat_id, t(lang, "job_timeout"))
+                s["state"] = "await_upload"
+                storage.save_session(chat_id, s)
+
+        import threading
+        threading.Timer(self.JOB_TIMEOUT_S, timeout).start()
         self.jobs.submit(work, on_done=done, on_error=failed)
 
     def deliver(self, chat_id, lang, key, result: dict):

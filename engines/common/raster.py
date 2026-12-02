@@ -61,15 +61,21 @@ def render(doc: VecDoc, scale: float = 1.0, out_size=None, ss: int = None) -> Im
         fw, fh = doc.width * scale, doc.height * scale
         ss = 2 if fw * fh <= 4_000_000 else 1
     if ss > 1:
+        # Memory-light path (uint16, small temporaries): the old float32
+        # pipeline peaked at several hundred MB on big renders and got the
+        # process OOM-killed on 512 MB hosts.
         big = _render1(doc, scale * ss)
-        a = np.asarray(big, dtype=np.float32)
+        a = np.asarray(big, dtype=np.uint16)
+        big.close()
         h2, w2 = (a.shape[0] // ss) * ss, (a.shape[1] // ss) * ss
         a = a[:h2, :w2]
-        al = a[..., 3:4] / 255.0
-        pm = np.concatenate([a[..., :3] * al, a[..., 3:4]], axis=2)
+        al = a[..., 3:4]
+        pm = a
+        pm[..., :3] = (pm[..., :3].astype(np.uint32) * al) // 255
         pm = pm.reshape(h2 // ss, ss, w2 // ss, ss, 4).mean(axis=(1, 3))
+        del a
         alpha = pm[..., 3:4]
-        rgb = np.where(alpha > 0, pm[..., :3] / np.maximum(alpha / 255.0, 1e-6), 0)
+        rgb = np.where(alpha > 0, pm[..., :3] * 255.0 / np.maximum(alpha, 1e-6), 0)
         out = np.concatenate([np.clip(rgb, 0, 255), alpha], axis=2).astype(np.uint8)
         return Image.fromarray(out, "RGBA")
     return _render1(doc, scale)

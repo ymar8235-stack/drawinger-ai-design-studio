@@ -7,7 +7,8 @@ import numpy as np
 from PIL import Image, ImageOps
 
 MAX_PIXELS = 40_000_000          # hard cap (~40 MP) to protect 2 GB RAM
-WORK_MAX_SIDE = 2048             # engines downscale beyond this for processing
+import os as _os
+WORK_MAX_SIDE = int(_os.environ.get("DRAWINGER_WORK_MAX_SIDE", "2048"))  # engines downscale beyond this for processing
 SUPPORTED = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 

@@ -33,7 +33,7 @@ TOOL = {
     "category": 1, "accepts": ["image"], "multi_file": False,
 }
 
-MAX_TRACE_SIDE = 1200
+MAX_TRACE_SIDE = int(os.environ.get("DRAWINGER_MAX_TRACE_SIDE", "1000"))
 
 
 def _quantize(img: np.ndarray, max_colors: int):
@@ -287,7 +287,7 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
             if c[3] > 0 and palette_mod._dist(c[:3], bg_rgb) < 14:
                 qimg[labels == ci] = (0, 0, 0, 0)
     from .common.raster import render as _render
-    rendered = np.array(_render(doc, scale=1.0))
+    rendered = np.array(_render(doc, scale=1.0, ss=1))
     # independent QA: compare against the ORIGINAL pixels (both flattened on white)
     def _flat(a):
         al = a[..., 3:4].astype(float) / 255.0

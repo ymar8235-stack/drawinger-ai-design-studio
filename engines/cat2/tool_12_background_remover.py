@@ -46,6 +46,9 @@ def remove_background(img: np.ndarray, human_hint: bool | None = None,
 def _looks_like_person(bgr: np.ndarray) -> bool:
     """Cheap probe: run the general model; if unsure also run human model and
     pick the one with the more decisive (less flat) alpha."""
+    from .common import models as _m
+    if _m.LOW_MEM:
+        return False  # mediapipe path handles people and objects alike
     a = u2net_alpha(bgr, human=False)
     if a.std() > 0.30:
         return False
