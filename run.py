@@ -14,21 +14,25 @@ def main():
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    from bot.app import BotApp
     if "--mock" in sys.argv or not os.environ.get("BOT_TOKEN"):
+        from bot.app import BotApp
         from bot.mock_client import MockBotClient
         client = MockBotClient()
         print("MOCK MODE — no BOT_TOKEN set. Feed updates via tests.")
         app = BotApp(client)
         return app, client
+    if os.environ.get("PUBLIC_URL"):
+        # Webhook mode: bind the port first (hosts like Render scan for it),
+        # load the app and set the webhook in the background.
+        from bot.server import serve
+        serve(os.environ["BOT_TOKEN"], os.environ["PUBLIC_URL"],
+              int(os.environ.get("PORT", "7860")))
+        return None, None
+    from bot.app import BotApp
     from bot.client import RealBotClient
     app = BotApp(RealBotClient())
-    if os.environ.get("PUBLIC_URL"):
-        from bot.server import serve
-        serve(app, os.environ["BOT_TOKEN"], os.environ["PUBLIC_URL"], int(os.environ.get("PORT", "7860")))
-    else:
-        app.client._call("deleteWebhook")
-        app.run_forever()
+    app.client._call("deleteWebhook")
+    app.run_forever()
     return app, app.client
 
 
