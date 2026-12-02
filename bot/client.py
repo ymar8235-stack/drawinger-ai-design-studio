@@ -113,8 +113,14 @@ class RealBotClient(BotClient):
                           message_id=message_id, reply_markup=reply_markup)
 
     def answer_callback_query(self, callback_query_id, text=None):
-        return self._call("answerCallbackQuery", callback_query_id=callback_query_id,
-                          text=text)
+        # An invalid/expired query id (real users' taps older than ~15s, or
+        # replayed updates) must never abort the callback's actual work.
+        try:
+            return self._call("answerCallbackQuery", callback_query_id=callback_query_id,
+                              text=text)
+        except Exception as exc:  # noqa: BLE001
+            print(f"answer_callback_query ignored: {exc}", flush=True)
+            return None
 
     def send_photo(self, chat_id, photo_path, caption=None, reply_markup=None):
         return self._upload("sendPhoto", "photo", photo_path, chat_id=chat_id,
