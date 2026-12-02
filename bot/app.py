@@ -471,7 +471,9 @@ class BotApp:
             # session. (The worker thread itself cannot be killed; if the job
             # later finishes, its result is still delivered.)
             s = storage.load_session(chat_id)
-            if s.get("state") == "processing":
+            # only fire if the session is still processing THIS job — a stale
+            # timer must never interrupt a newer job's slot
+            if s.get("state") == "processing" and s.get("workdir") == workdir:
                 log.warning("job timeout for chat %s tool %s", chat_id, key)
                 _joblog(key, "timeout")
                 self.client.send_message(chat_id, t(lang, "job_timeout"))
