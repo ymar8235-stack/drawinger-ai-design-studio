@@ -378,8 +378,8 @@ class BotApp:
                             "workdir": workdir}, open(payload, "w"))
                 # kill the child when child tree + our own live RSS approach
                 # the host's 512MB cgroup limit — never let the service die.
-                cap_mb = int(os.environ.get("DRAWINGER_TOTAL_CAP_MB", "500"))
-                poll_s = float(os.environ.get("DRAWINGER_RSS_POLL_S", "0.25"))
+                cap_mb = int(os.environ.get("DRAWINGER_TOTAL_CAP_MB", "508"))
+                poll_s = float(os.environ.get("DRAWINGER_RSS_POLL_S", "0.15"))
 
                 def _self_rss_mb():
                     try:
