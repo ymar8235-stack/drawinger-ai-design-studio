@@ -171,6 +171,8 @@ class BotApp:
     def handle_message(self, msg: dict):
         chat_id = msg["chat"]["id"]
         user_id = msg["from"]["id"]
+        log.info("msg chat=%s kind=%s", chat_id,
+                 "photo" if msg.get("photo") else "doc" if msg.get("document") else "text")
         sess = storage.load_session(chat_id)
         lang = sess.get("lang", "ar")
 
@@ -380,9 +382,16 @@ class BotApp:
                 pass
 
         def done(result):
-            self.deliver(chat_id, lang, key, result)
+            try:
+                self.deliver(chat_id, lang, key, result)
+                log.info("job done chat=%s tool=%s files=%d", chat_id, key,
+                         len(result.get("files", [])))
+            except Exception:
+                log.exception("deliver failed chat=%s tool=%s", chat_id, key)
+                raise
 
         def failed(exc):
+            log.warning("job failed chat=%s tool=%s err=%s", chat_id, key, str(exc)[:160])
             reason = str(exc)
             if reason == "oom":
                 self.client.send_message(chat_id, t(lang, "failed_oom"))
