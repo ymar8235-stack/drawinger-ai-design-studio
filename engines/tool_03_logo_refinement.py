@@ -501,6 +501,9 @@ def run(input_paths: List[str], options: Dict, workdir: str) -> dict:
         raise ValueError("the SVG has no vector shapes to refine")
     diag = math.hypot(W, H)
     step = max(0.4, diag / 700)
+    if os.environ.get("DRAWINGER_LOW_MEM") == "1":
+        # 512MB hosts: coarser densification keeps peak RSS inside the cgroup
+        step = max(1.8, diag / 350)
     tol_fit = 0.0036 * diag * k + 0.15
     tol_line = 0.0036 * diag * k + 0.1
     snap_deg = 1.2 * k

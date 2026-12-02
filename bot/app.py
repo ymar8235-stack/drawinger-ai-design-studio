@@ -358,22 +358,74 @@ class BotApp:
 
         low_mem = os.environ.get("DRAWINGER_LOW_MEM") == "1"
 
+        def _children_of(pid):
+            try:
+                with open(f"/proc/{pid}/task/{pid}/children") as fh:
+                    return fh.read().split()
+            except Exception:  # noqa: BLE001
+                return []
+
         def work():
             if low_mem:
-                # isolated subprocess: an engine that runs out of memory dies
-                # alone; the bot survives to report it honestly.
+                # isolated subprocess with an RSS watchdog: an engine that
+                # swells past the cap is killed BEFORE the host's cgroup OOM
+                # can take the whole service down. The user gets an honest
+                # failure message and every other session survives.
                 import json as _json
                 import subprocess as _sp
                 payload = os.path.join(workdir, "payload.json")
                 _json.dump({"uploads": uploads, "options": options,
                             "workdir": workdir}, open(payload, "w"))
+                # kill the child when child tree + our own live RSS approach
+                # the host's 512MB cgroup limit — never let the service die.
+                cap_mb = int(os.environ.get("DRAWINGER_TOTAL_CAP_MB", "500"))
+                poll_s = float(os.environ.get("DRAWINGER_RSS_POLL_S", "0.25"))
+
+                def _self_rss_mb():
+                    try:
+                        with open("/proc/self/status") as fh:
+                            return next((int(l.split()[1]) for l in fh
+                                         if l.startswith("VmRSS")), 0) // 1024
+                    except Exception:  # noqa: BLE001
+                        return 0
+
+                proc = _sp.Popen(
+                    [sys.executable, "-m", "bot.jobrunner", key, payload],
+                    stdout=_sp.DEVNULL, stderr=_sp.PIPE, text=True)
+                t0 = time.time()
+                killed = None
+
+                def _tree_rss_mb(pid):
+                    total = 0
+                    for p in (pid, *_children_of(pid)):
+                        try:
+                            with open(f"/proc/{p}/status") as fh:
+                                total += next((int(l.split()[1]) for l in fh
+                                               if l.startswith("VmRSS")), 0)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return total // 1024
+
+                while True:
+                    rc = proc.poll()
+                    if rc is not None:
+                        break
+                    if time.time() - t0 > self.JOB_TIMEOUT_S + 60:
+                        killed = "timeout"
+                        proc.kill()
+                        break
+                    rss = _tree_rss_mb(proc.pid)
+                    if rss and rss + _self_rss_mb() > cap_mb:
+                        killed = "oom"
+                        proc.kill()
+                        break
+                    time.sleep(poll_s)
                 try:
-                    proc = _sp.run(
-                        [sys.executable, "-m", "bot.jobrunner", key, payload],
-                        capture_output=True, text=True,
-                        timeout=self.JOB_TIMEOUT_S + 60)
-                except _sp.TimeoutExpired:
-                    raise RuntimeError("timeout")
+                    _, err_out = proc.communicate(timeout=10)
+                except Exception:  # noqa: BLE001
+                    err_out = ""
+                if killed:
+                    raise RuntimeError(killed)
                 rpath = os.path.join(workdir, "result.json")
                 if os.path.isfile(rpath):
                     data = _json.load(open(rpath))
@@ -384,7 +436,7 @@ class BotApp:
                     raise RuntimeError(str(data.get("error"))[:200])
                 if proc.returncode in (-9, 137, 3):
                     raise RuntimeError("oom")
-                tail = (proc.stderr or "").strip().splitlines()
+                tail = (err_out or "").strip().splitlines()
                 raise RuntimeError((tail[-1] if tail else f"exit {proc.returncode}")[:200])
             try:
                 return spec.run(uploads, options, workdir)
