@@ -23,7 +23,12 @@ def main():
         return app, client
     from bot.client import RealBotClient
     app = BotApp(RealBotClient())
-    app.run_forever()
+    if os.environ.get("PUBLIC_URL"):
+        from bot.server import serve
+        serve(app, os.environ["BOT_TOKEN"], os.environ["PUBLIC_URL"], int(os.environ.get("PORT", "7860")))
+    else:
+        app.client._call("deleteWebhook")
+        app.run_forever()
     return app, app.client
 
 
