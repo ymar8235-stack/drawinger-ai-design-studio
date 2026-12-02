@@ -7,6 +7,8 @@ outer/hole/island alternation). Strokes drawn last with ImageDraw.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -60,6 +62,8 @@ def render(doc: VecDoc, scale: float = 1.0, out_size=None, ss: int = None) -> Im
     if ss is None:
         fw, fh = doc.width * scale, doc.height * scale
         ss = 2 if fw * fh <= 4_000_000 else 1
+    if os.environ.get("DRAWINGER_LOW_MEM") == "1":
+        ss = 1
     if ss > 1:
         # Memory-light path (uint16, small temporaries): the old float32
         # pipeline peaked at several hundred MB on big renders and got the
@@ -130,6 +134,8 @@ def _render1(doc: VecDoc, scale: float = 1.0, out_size=None) -> Image.Image:
 
 def render_to(doc: VecDoc, file_path: str, max_px: int = 2048,
               background=None) -> str:
+    if os.environ.get("DRAWINGER_LOW_MEM") == "1":
+        max_px = min(max_px, int(os.environ.get("DRAWINGER_LOW_MEM_MAX_PX", "1200")))
     scale = max_px / max(doc.width, doc.height, 1)
     img = render(doc, scale=scale)
     ext = file_path.rsplit(".", 1)[-1].lower()
