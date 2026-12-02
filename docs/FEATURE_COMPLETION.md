@@ -28,7 +28,7 @@ NOT WIRED = engine exists but is not in the bot.
 | 17 | Relighting | PARTIAL | shading-ratio relighting (soft studio / dramatic / rim), direction + shadow control; identity + texture verified. True 3D-aware relighting needs GPU. |
 | 18 | Upscaler | FULL | Real-ESRGAN x4v3 ONNX tiled; 2x/4x/8x; source-consistency SSIM >= 0.85 checked; print-DPI reported. |
 | 20 | Image Compositor | PARTIAL | U²-Net extraction + harmonisation + Poisson/multiband blend + cast/contact shadow. Tested single subject; multi-subject row placement implemented, lightly tested. |
-| 14 | Object Remover | NOT WIRED | Waiting for Ahmed's decision. Fine for small regions only. |
-| 19 | Photo Restoration | NOT WIRED | Scratch detector too weak. |
+| 14 | Object Remover | PARTIAL | In the bot. Position picked on a 3x3 grid, auto mode, or an optional mask image. Classical fill: small areas only, busy backgrounds can smudge (warnings shown). |
+| 19 | Photo Restoration | REMOVED | Removed by Ahmed's decision. Not in the bot. |
 
 Not tested: real phones/other Telegram clients (tested through a mock client and a live getMe check only), long-run load, more than one user at once, Windows.
