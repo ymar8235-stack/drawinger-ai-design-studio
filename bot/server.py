@@ -1,9 +1,8 @@
-"""Webhook server for free hosts that sleep when idle (e.g. Hugging Face Spaces).
+"""Webhook server for free hosts that sleep when idle (e.g. Render free).
 
 Binds the TCP port IMMEDIATELY so the host's port scan succeeds, then loads
-the bot app (heavy imports: torch etc.) in a background thread and only then
-registers the webhook with Telegram. GET / always answers 200 for keep-alive
-pingers.
+the bot app in a background thread and only then registers the webhook with
+Telegram. GET / always answers 200 for keep-alive pingers.
 """
 from __future__ import annotations
 
@@ -22,8 +21,6 @@ def secret_for(token: str) -> str:
 
 
 def serve(token: str, public_url: str, port: int):
-    from . import storage
-    storage.start_sweeper()
     secret = secret_for(token)
     q: "queue.Queue[dict]" = queue.Queue()
     state = {"app": None}
@@ -53,18 +50,7 @@ def serve(token: str, public_url: str, port: int):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/jobs":
-                try:
-                    from .app import JOBLOG
-                    payload = json.dumps(list(JOBLOG)).encode()
-                except Exception:  # noqa: BLE001
-                    payload = b"[]"
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            self._send(200, "Drawinger - AI DESIGN STUDIO is running".encode())
+            self._send(200, "Drawinger control panel is running".encode())
 
         def do_POST(self):
             if self.path != "/hook/" + secret:

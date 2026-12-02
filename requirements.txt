@@ -1,13 +1,1 @@
-numpy>=1.26,<3
-Pillow>=10.0
-opencv-contrib-python-headless>=4.8
-scipy>=1.11
-scikit-image>=0.22
-onnxruntime>=1.17
-mediapipe>=0.10.14
-uharfbuzz>=0.39
-fonttools>=4.50
-reportlab>=3.6
 requests>=2.31
-defusedxml>=0.7
-svgelements>=1.9

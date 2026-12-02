@@ -1,515 +1,221 @@
-"""Drawinger bot application: navigation, sessions, engine execution.
+"""Drawinger control panel bot (admin only).
 
-Menu structure is registry-driven: any engine present under engines/ that
-matches the contract appears automatically (tools 11-20 plug in with zero
-changes here). Categories with no engines yet are hidden — no fake buttons.
+Only Ahmed's Telegram chat can use it. Features:
+  - live users + total installs from the monitor server
+  - GitHub release download counts
+  - kill switch: close the app for everyone (block mode, with the default
+    "this version is unavailable" message or a custom one) and reopen it
+
+No design tools remain in this bot.
 """
 from __future__ import annotations
 
-import collections
 import logging
 import os
-import sys
-import time
+import threading
 
-# Ring buffer of recent job outcomes, exposed at GET /jobs for live verification.
-JOBLOG = collections.deque(maxlen=300)
-
-
-def _joblog(tool, status, **kw):
-    JOBLOG.append({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                   "tool": tool, "status": status, **kw})
-
-from engines import discover, by_category, get as get_tool
-from . import storage
-from .i18n import t
-from .queue import JobQueue
+from . import monitor
 
 log = logging.getLogger("drawinger.app")
 
-BOT_NAME = "Drawinger"
-PRODUCT = "AI DESIGN STUDIO"
+ADMIN_CHAT_ID = int(os.environ.get("ADMIN_CHAT_ID", "6401869951"))
+
+PANEL_TEXT = "لوحة تحكم Drawinger 🛠\nاختار من تحت:"
+
+# Ahmed 16:37: default close message, no link.
+DEFAULT_KILL_MESSAGE = ("هذه النسخة لم تعد متاحة. حمّل النسخة الجديدة.\n"
+                        "This version is unavailable. Please download the new version.")
+
+CONFIRM_KILL = ("🔴 قفل التطبيق للكل؟\n\nالرسالة اللي هتظهر للمستخدمين:\n"
+                + DEFAULT_KILL_MESSAGE)
+AWAIT_KILL_MSG = ("اكتب الرسالة اللي هتظهر للمستخدمين.\nأو ابعت: إلغاء")
 
 
-def kb(rows):
-    return {"inline_keyboard": [
-        [{"text": label, "callback_data": data} for label, data in row]
-        for row in rows]}
+def _kb(rows):
+    return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row]
+                                for row in rows]}
+
+
+def panel_kb():
+    return _kb([
+        [("📊 الإحصائيات", "stats")],
+        [("⬇️ تحميلات GitHub", "gh")],
+        [("🔴 قفل التطبيق للكل", "kill"), ("🟢 فتح التطبيق", "reopen")],
+    ])
+
+
+def confirm_kill_kb():
+    return _kb([
+        [("✅ تأكيد القفل بالرسالة دي", "kill_confirm")],
+        [("✏️ رسالة مختلفة", "kill_custom")],
+        [("❌ إلغاء", "panel")],
+    ])
+
+
+def back_kb():
+    return _kb([[("⬅️ رجوع للوحة", "panel")]])
 
 
 class BotApp:
-    JOB_TIMEOUT_S = int(os.environ.get("DRAWINGER_JOB_TIMEOUT_S", "480"))
-
-    def __init__(self, client, workers: int = 1):
+    def __init__(self, client):
         self.client = client
-        self.jobs = JobQueue(workers=workers)
+        self._state = {}  # chat_id -> {"awaiting": "kill_msg"}
+        self._lock = threading.Lock()
 
-    # ------------------------------------------------------------- polling
-    def poll_once(self, offset=None):
-        updates = self.client.get_updates(offset=offset, timeout=0)
-        next_offset = offset
-        for up in updates:
-            next_offset = max(next_offset or 0, up["update_id"] + 1)
-            try:
-                self.handle_update(up)
-            except Exception:  # noqa: BLE001
-                log.exception("update handling failed")
-        return next_offset
+    # ---------------------------------------------------------- helpers
+    def _is_admin(self, chat_id) -> bool:
+        try:
+            return int(chat_id) == ADMIN_CHAT_ID
+        except (TypeError, ValueError):
+            return False
 
-    def run_forever(self):
-        offset = None
-        storage.start_sweeper()
-        log.info("%s (%s) polling started", BOT_NAME, PRODUCT)
-        while True:
-            try:
-                updates = self.client.get_updates(offset=offset, timeout=30)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("get_updates failed: %s", exc)
-                continue
-            for up in updates:
-                offset = up["update_id"] + 1
-                try:
-                    self.handle_update(up)
-                except Exception:  # noqa: BLE001
-                    log.exception("update handling failed")
+    def _edit(self, chat_id, message_id, text, kb=None):
+        try:
+            self.client.edit_message_text(chat_id, message_id, text,
+                                          reply_markup=kb or back_kb())
+        except Exception:  # noqa: BLE001
+            log.exception("edit failed; sending new message")
+            self.client.send_message(chat_id, text, reply_markup=kb or back_kb())
 
-    # ------------------------------------------------------------- routing
+    # ---------------------------------------------------------- updates
     def handle_update(self, up: dict):
-        if "callback_query" in up:
-            self.handle_callback(up["callback_query"])
-        elif "message" in up:
-            self.handle_message(up["message"])
+        cb = up.get("callback_query")
+        if cb:
+            self._handle_cb(cb)
+            return
+        msg = up.get("message")
+        if msg:
+            self._handle_msg(msg)
 
-    def lang(self, chat_id) -> str:
-        return storage.load_session(chat_id).get("lang", "ar")
-
-    # ------------------------------------------------------------- screens
-    def show_home(self, chat_id, lang):
-        discover(force=True)
-        rows = []
-        if by_category(1):
-            rows.append([(t(lang, "cat1"), "cat:1")])
-        if by_category(2):
-            rows.append([(t(lang, "cat2"), "cat:2")])
-        rows.append([(t(lang, "switch_lang"), "lang")])
-        self.client.send_message(chat_id, t(lang, "welcome"), reply_markup=kb(rows))
-
-    def show_category(self, chat_id, lang, cat: int, message_id=None):
-        tools = by_category(cat)
-        if not tools:
-            self.client.send_message(chat_id, t(lang, "no_tools_yet"),
-                                     reply_markup=kb([[(t(lang, "home"), "home")]]))
-            return
-        rows = []
-        for spec in tools:
-            name = spec.name_ar if lang == "ar" else spec.name_en
-            rows.append([(f"{spec.number:02d} · {name}", f"tool:{spec.key}")])
-        rows.append([(t(lang, "home"), "home")])
-        text = (t(lang, "cat1") if cat == 1 else t(lang, "cat2")) + "\n" + t(lang, "choose_tool")
-        self.client.send_message(chat_id, text, reply_markup=kb(rows))
-
-    def show_tool(self, chat_id, lang, key):
-        spec = get_tool(key)
-        if spec is None:
-            self.show_home(chat_id, lang)
-            return
-        desc = spec.desc_ar if lang == "ar" else spec.desc_en
-        name = spec.name_ar if lang == "ar" else spec.name_en
-        accepts_svg = "svg" in spec.accepts
-        instr = t(lang, "send_file_svg" if accepts_svg else "send_file_image")
-        meta = getattr(spec.module, "TOOL", {})
-        note = meta.get("note_ar" if lang == "ar" else "note_en")
-        if note:
-            instr = note + "\n\n" + instr
-        sess = storage.load_session(chat_id)
-        sess.update({"state": "await_upload", "tool": key, "uploads": [],
-                     "options": {}})
-        if spec.wizard:
-            sess.update({"state": "wizard", "wstep": 0,
-                         "workdir": storage.new_workdir(chat_id, key)})
-            storage.save_session(chat_id, sess)
-            self.client.send_message(chat_id, f"*{name}*\n{desc}")
-            self.wizard_ask(chat_id, lang, spec, sess)
-            return
-        storage.save_session(chat_id, sess)
-        rows = [[(t(lang, "back"), f"cat:{spec.category}")], [(t(lang, "home"), "home")]]
-        self.client.send_message(chat_id, f"*{name}*\n{desc}\n\n{instr}",
-                                 reply_markup=kb(rows))
-
-    # ------------------------------------------------------------- wizard
-    def wizard_ask(self, chat_id, lang, spec, sess):
-        steps = spec.wizard
-        i = sess.get("wstep", 0)
-        if i >= len(steps):
-            sess["state"] = "confirm"
-            storage.save_session(chat_id, sess)
-            opts = sess.get("options", {})
-            lines = [f"• {k}: {v}" for k, v in opts.items() if v]
-            self.client.send_message(
-                chat_id, ("جاهز؟\n" if lang == "ar" else "Ready?\n") + "\n".join(lines),
-                reply_markup=kb(self.confirm_rows(lang, spec, sess)))
-            return
-        st = steps[i]
-        prompt = st["prompt_ar"] if lang == "ar" else st["prompt_en"]
-        rows = []
-        if st["kind"] == "choice":
-            row = []
-            for val, en, ar in st["choices"]:
-                row.append((ar if lang == "ar" else en, f"wz:{st['key']}:{val}"))
-                if len(row) == 2:
-                    rows.append(row); row = []
-            if row:
-                rows.append(row)
-        elif st.get("optional"):
-            rows.append([("تخطي" if lang == "ar" else "Skip", f"wz:{st['key']}:")])
-        rows.append([(t(lang, "home"), "home")])
-        self.client.send_message(chat_id, prompt, reply_markup=kb(rows))
-
-    def wizard_answer(self, chat_id, sess, key, value):
-        spec = get_tool(sess.get("tool"))
-        lang = sess.get("lang", "ar")
-        steps = spec.wizard
-        i = sess.get("wstep", 0)
-        if i >= len(steps) or steps[i]["key"] != key:
-            return
-        sess.setdefault("options", {})[key] = value
-        sess["wstep"] = i + 1
-        storage.save_session(chat_id, sess)
-        self.wizard_ask(chat_id, lang, spec, sess)
-
-    # ------------------------------------------------------------- input
-    def handle_message(self, msg: dict):
-        chat_id = msg["chat"]["id"]
-        user_id = msg["from"]["id"]
-        log.info("msg chat=%s kind=%s", chat_id,
-                 "photo" if msg.get("photo") else "doc" if msg.get("document") else "text")
-        sess = storage.load_session(chat_id)
-        lang = sess.get("lang", "ar")
-
-        text = msg.get("text", "") or ""
-        if sess.get("state") == "processing":
-            # a job is running: never drop the user back to the home menu
-            self.client.send_message(chat_id, t(lang, "still_processing"))
-            return
-        if text.startswith("/start"):
-            sess["state"] = "home"
-            storage.save_session(chat_id, sess)
-            self.show_home(chat_id, lang)
-            return
-        if text.startswith("/help"):
-            self.client.send_message(chat_id, t(lang, "help"))
-            return
-        if text.startswith("/lang"):
-            sess["lang"] = "en" if lang == "ar" else "ar"
-            storage.save_session(chat_id, sess)
-            self.show_home(chat_id, sess["lang"])
-            return
-
-        state = sess.get("state", "home")
-        if state == "wizard" and sess.get("tool") and text:
-            spec = get_tool(sess["tool"])
-            st = spec.wizard[min(sess.get("wstep", 0), len(spec.wizard) - 1)]
-            if st["kind"] == "text":
-                self.wizard_answer(chat_id, sess, st["key"], text.strip()[:80])
-            else:
-                self.wizard_ask(chat_id, lang, spec, sess)
-            return
-        if sess.get("tool") and (state == "await_upload" or (
-                state == "confirm" and (get_tool(sess["tool"]) or object).__dict__.get("multi_file"))):
-            file_id = None
-            if msg.get("document"):
-                file_id = msg["document"]["file_id"]
-            elif msg.get("photo"):
-                file_id = msg["photo"][-1]["file_id"]
-            if file_id:
-                self.receive_upload(chat_id, user_id, sess, file_id)
-                return
+    def _handle_msg(self, msg: dict):
+        chat_id = msg.get("chat", {}).get("id")
+        text = (msg.get("text") or "").strip()
+        if not self._is_admin(chat_id):
             if text:
-                self.client.send_message(chat_id, t(lang, "send_file_image"))
+                self.client.send_message(chat_id, "ده بوت خاص بالمطوّر.")
+            return
+        with self._lock:
+            st = self._state.get(chat_id, {})
+        if st.get("awaiting") == "kill_msg" and text:
+            if text in ("إلغاء", "الغاء", "/cancel"):
+                with self._lock:
+                    self._state.pop(chat_id, None)
+                self.client.send_message(chat_id, "اتلغى. التطبيق لسه شغال ✅",
+                                         reply_markup=panel_kb())
                 return
-        self.show_home(chat_id, lang)
-
-    def receive_upload(self, chat_id, user_id, sess, file_id):
-        lang = sess.get("lang", "ar")
-        key = sess["tool"]
-        spec = get_tool(key)
-        if not storage.rate_check(user_id):
-            self.client.send_message(
-                chat_id, t(lang, "rate_limited",
-                           limit=storage.RATE_LIMIT_JOBS,
-                           window=storage.RATE_LIMIT_JOBS and storage.RATE_WINDOW_S // 60))
+            with self._lock:
+                self._state.pop(chat_id, None)
+            self._do_kill(chat_id, text)
             return
-        workdir = storage.new_workdir(chat_id, key)
-        dest = os.path.join(workdir, "input_" + file_id.replace("/", "_"))
-        try:
-            self.client.download_file(file_id, dest)
-        except Exception as exc:  # noqa: BLE001
-            self.client.send_message(chat_id, t(lang, "failed", reason=str(exc)[:200]))
-            return
-        # validate now so the user gets instant feedback
-        from engines.common import validation
-        try:
-            info = validation.sniff(dest)
-            detail = f"{info.kind.upper()}"
-            if info.width:
-                detail += f" · {info.width}×{info.height}"
-        except validation.ValidationError as exc:
-            self.client.send_message(chat_id, t(lang, "bad_file", reason=str(exc)))
-            return
-        # normalise the file name: engines key behaviour off the extension
-        ext = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png", "webp": ".webp",
-               "svg": ".svg"}[info.kind]
-        final = dest + ext
-        os.replace(dest, final)
-        if spec.multi_file:
-            cap = int(getattr(spec.module, "TOOL", {}).get("max_files", 3))
-            prev = list(sess.get("uploads") or [])
-            if len(prev) >= cap:
-                self.client.send_message(chat_id, ("وصلت للحد الأقصى من الملفات (%d). اضغط ابدأ." if lang == "ar"
-                                                   else "File limit reached (%d). Press Start.") % cap,
-                                         reply_markup=kb(self.confirm_rows(lang, spec, sess)))
-                return
-            sess["uploads"] = prev + [final]
-            detail += (f"  ({len(sess['uploads'])}/{cap})")
-        else:
-            sess["uploads"] = [final]
-        sess["workdir"] = workdir
-        sess["state"] = "confirm"
-        storage.save_session(chat_id, sess)
-        self.client.send_message(chat_id, t(lang, "file_received", detail=detail),
-                                 reply_markup=kb(self.confirm_rows(lang, spec, sess)))
+        # any other message from admin -> show the panel
+        self.client.send_message(chat_id, PANEL_TEXT, reply_markup=panel_kb())
 
-    def confirm_rows(self, lang, spec, sess):
-        opts = sess.get("options") or {}
-        rows = []
-        for o in getattr(spec, "options", []):
-            cur = opts.get(o["key"], o["default"])
-            row = []
-            for val, en, ar in o["choices"]:
-                mark = "● " if val == cur else "○ "
-                row.append((mark + (ar if lang == "ar" else en), f"opt:{o['key']}:{val}"))
-            rows.append(row)
-        rows.append([("▶ " + ("ابدأ" if lang == "ar" else "Start"), "run")])
-        rows.append([(t(lang, "cancel"), f"tool:{spec.key}")])
-        return rows
-
-    # ------------------------------------------------------------- callbacks
-    def handle_callback(self, cb: dict):
-        chat_id = cb["message"]["chat"]["id"]
+    def _handle_cb(self, cb: dict):
+        chat_id = cb.get("message", {}).get("chat", {}).get("id")
+        message_id = cb.get("message", {}).get("message_id")
         data = cb.get("data", "")
-        sess = storage.load_session(chat_id)
-        lang = sess.get("lang", "ar")
-        self.client.answer_callback_query(cb["id"])
-
-        if data == "home":
-            sess["state"] = "home"
-            storage.save_session(chat_id, sess)
-            self.show_home(chat_id, lang)
-        elif data == "lang":
-            sess["lang"] = "en" if lang == "ar" else "ar"
-            storage.save_session(chat_id, sess)
-            self.show_home(chat_id, sess["lang"])
-        elif data.startswith("cat:"):
-            self.show_category(chat_id, lang, int(data.split(":")[1]))
-        elif data.startswith("tool:"):
-            self.show_tool(chat_id, lang, data.split(":", 1)[1])
-        elif data.startswith("wz:"):
-            _, wkey, wval = data.split(":", 2)
-            if sess.get("state") == "wizard":
-                self.wizard_answer(chat_id, sess, wkey, wval)
-        elif data.startswith("opt:"):
-            _, okey, oval = data.split(":", 2)
-            spec = get_tool(sess.get("tool"))
-            if spec is not None and sess.get("state") == "confirm":
-                for o in spec.options:
-                    if o["key"] == okey:
-                        for val, _, _ in o["choices"]:
-                            if str(val) == oval:
-                                sess.setdefault("options", {})[okey] = val
-                storage.save_session(chat_id, sess)
-                mid = cb["message"].get("message_id")
-                self.client.edit_message_reply_markup(
-                    chat_id, mid, reply_markup=kb(self.confirm_rows(lang, spec, sess)))
-        elif data == "run":
-            spec0 = get_tool(sess.get("tool"))
-            if sess.get("state") != "confirm" or not (sess.get("uploads") or (spec0 and spec0.wizard)):
-                self.show_home(chat_id, lang)
-                return
-            self.start_job(chat_id, sess)
-        elif data == "another":
-            key = sess.get("tool")
-            if key:
-                self.show_tool(chat_id, lang, key)
-            else:
-                self.show_home(chat_id, lang)
-
-    # ------------------------------------------------------------- execution
-    def start_job(self, chat_id, sess):
-        lang = sess.get("lang", "ar")
-        key = sess["tool"]
-        spec = get_tool(key)
-        sess["state"] = "processing"
-        storage.save_session(chat_id, sess)
-        progress = self.client.send_message(chat_id, t(lang, "processing"))
-        progress_id = progress.get("message_id") if isinstance(progress, dict) else None
-        uploads = list(sess["uploads"])
-        workdir = sess["workdir"]
-        options = dict(sess.get("options") or {})
-
-        low_mem = os.environ.get("DRAWINGER_LOW_MEM") == "1"
-
-        def _children_of(pid):
+        if not self._is_admin(chat_id):
             try:
-                with open(f"/proc/{pid}/task/{pid}/children") as fh:
-                    return fh.read().split()
+                self.client.answer_callback_query(cb.get("id"), "بوت خاص.")
             except Exception:  # noqa: BLE001
-                return []
-
-        def work():
-            if low_mem:
-                # isolated subprocess with an RSS watchdog: an engine that
-                # swells past the cap is killed BEFORE the host's cgroup OOM
-                # can take the whole service down. The user gets an honest
-                # failure message and every other session survives.
-                import json as _json
-                import subprocess as _sp
-                payload = os.path.join(workdir, "payload.json")
-                _json.dump({"uploads": uploads, "options": options,
-                            "workdir": workdir}, open(payload, "w"))
-                # kill the child when child tree + our own live RSS approach
-                # the host's 512MB cgroup limit — never let the service die.
-                cap_mb = int(os.environ.get("DRAWINGER_TOTAL_CAP_MB", "508"))
-                poll_s = float(os.environ.get("DRAWINGER_RSS_POLL_S", "0.15"))
-
-                def _self_rss_mb():
-                    try:
-                        with open("/proc/self/status") as fh:
-                            return next((int(l.split()[1]) for l in fh
-                                         if l.startswith("VmRSS")), 0) // 1024
-                    except Exception:  # noqa: BLE001
-                        return 0
-
-                proc = _sp.Popen(
-                    [sys.executable, "-m", "bot.jobrunner", key, payload],
-                    stdout=_sp.DEVNULL, stderr=_sp.PIPE, text=True)
-                t0 = time.time()
-                killed = None
-
-                def _tree_rss_mb(pid):
-                    total = 0
-                    for p in (pid, *_children_of(pid)):
-                        try:
-                            with open(f"/proc/{p}/status") as fh:
-                                total += next((int(l.split()[1]) for l in fh
-                                               if l.startswith("VmRSS")), 0)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    return total // 1024
-
-                while True:
-                    rc = proc.poll()
-                    if rc is not None:
-                        break
-                    if time.time() - t0 > self.JOB_TIMEOUT_S + 60:
-                        killed = "timeout"
-                        proc.kill()
-                        break
-                    rss = _tree_rss_mb(proc.pid)
-                    if rss and rss + _self_rss_mb() > cap_mb:
-                        killed = "oom"
-                        proc.kill()
-                        break
-                    time.sleep(poll_s)
-                try:
-                    _, err_out = proc.communicate(timeout=10)
-                except Exception:  # noqa: BLE001
-                    err_out = ""
-                if killed:
-                    raise RuntimeError(killed)
-                rpath = os.path.join(workdir, "result.json")
-                if os.path.isfile(rpath):
-                    data = _json.load(open(rpath))
-                    if data.get("ok"):
-                        return data["result"]
-                    if data.get("error") == "memory":
-                        raise RuntimeError("oom")
-                    raise RuntimeError(str(data.get("error"))[:200])
-                if proc.returncode in (-9, 137, 3):
-                    raise RuntimeError("oom")
-                tail = (err_out or "").strip().splitlines()
-                raise RuntimeError((tail[-1] if tail else f"exit {proc.returncode}")[:200])
-            try:
-                return spec.run(uploads, options, workdir)
-            finally:
                 pass
+            return
+        try:
+            self.client.answer_callback_query(cb.get("id"))
+        except Exception:  # noqa: BLE001
+            pass
+        if data == "panel":
+            with self._lock:
+                self._state.pop(chat_id, None)
+            self._edit(chat_id, message_id, PANEL_TEXT, panel_kb())
+        elif data == "stats":
+            self._do_stats(chat_id, message_id)
+        elif data == "gh":
+            self._do_gh(chat_id, message_id)
+        elif data == "kill":
+            self._edit(chat_id, message_id, CONFIRM_KILL, confirm_kill_kb())
+        elif data == "kill_confirm":
+            self._do_kill(chat_id, DEFAULT_KILL_MESSAGE, edit_id=message_id)
+        elif data == "kill_custom":
+            with self._lock:
+                self._state[chat_id] = {"awaiting": "kill_msg"}
+            self._edit(chat_id, message_id, AWAIT_KILL_MSG,
+                       _kb([[("❌ إلغاء", "panel")]]))
+        elif data == "reopen":
+            self._do_reopen(chat_id, message_id)
 
-        def done(result):
-            try:
-                self.deliver(chat_id, lang, key, result)
-                log.info("job done chat=%s tool=%s files=%d", chat_id, key,
-                         len(result.get("files", [])))
-                _joblog(key, "done", files=len(result.get("files", [])))
-            except Exception as exc:
-                log.exception("deliver failed chat=%s tool=%s", chat_id, key)
-                _joblog(key, "deliver_failed", err=str(exc)[:160])
-                raise
+    # ---------------------------------------------------------- actions
+    def _do_stats(self, chat_id, message_id):
+        if not monitor.monitor_configured():
+            self._edit(chat_id, message_id,
+                       "⚠️ سيرفر المراقبة لسه متظبطش عندي (MONITOR_BASE_URL).",
+                       back_kb())
+            return
+        try:
+            s = monitor.get_stats()
+        except Exception as e:  # noqa: BLE001
+            log.exception("stats failed")
+            self._edit(chat_id, message_id,
+                       f"⚠️ معرفتش أجيب الإحصائيات: {type(e).__name__}",
+                       back_kb())
+            return
+        live = s.get("live", "؟")
+        total = s.get("total", "؟")
+        kill = s.get("kill") or {}
+        status = "🔴 مقفول" if kill.get("active") else "🟢 شغال"
+        lines = ["📊 الإحصائيات دلوقتي:",
+                 f"👥 المستخدمون المتصلون (آخر ١٥ دقيقة): {live}",
+                 f"📥 إجمالي التثبيتات: {total}",
+                 f"حالة التطبيق: {status}"]
+        versions = s.get("versions") or {}
+        if versions:
+            lines.append("النسخ:")
+            for v, n in sorted(versions.items()):
+                lines.append(f"• {v}: {n}")
+        self._edit(chat_id, message_id, "\n".join(lines), back_kb())
 
-        def failed(exc):
-            log.warning("job failed chat=%s tool=%s err=%s", chat_id, key, str(exc)[:160])
-            _joblog(key, "failed", err=str(exc)[:160])
-            reason = str(exc)
-            if reason == "oom":
-                self.client.send_message(chat_id, t(lang, "failed_oom"))
-            else:
-                self.client.send_message(chat_id, t(lang, "failed", reason=reason[:200]))
-            s = storage.load_session(chat_id)
-            s["state"] = "await_upload"
-            storage.save_session(chat_id, s)
+    def _do_gh(self, chat_id, message_id):
+        try:
+            rows = monitor.github_downloads()
+        except Exception as e:  # noqa: BLE001
+            log.exception("github downloads failed")
+            self._edit(chat_id, message_id,
+                       f"⚠️ معرفتش أجيب تحميلات GitHub: {type(e).__name__}",
+                       back_kb())
+            return
+        if not rows:
+            self._edit(chat_id, message_id, "مفيش إصدارات على GitHub لسه.",
+                       back_kb())
+            return
+        total = sum(c for _, _, c in rows)
+        lines = [f"⬇️ تحميلات GitHub (الإجمالي: {total}):"]
+        for tag, name, c in rows:
+            lines.append(f"• {name} ({tag}): {c}")
+        self._edit(chat_id, message_id, "\n".join(lines), back_kb())
 
-        def timeout():
-            # job is still churning past the limit: tell the user, free the
-            # session. (The worker thread itself cannot be killed; if the job
-            # later finishes, its result is still delivered.)
-            s = storage.load_session(chat_id)
-            # only fire if the session is still processing THIS job — a stale
-            # timer must never interrupt a newer job's slot
-            if s.get("state") == "processing" and s.get("workdir") == workdir:
-                log.warning("job timeout for chat %s tool %s", chat_id, key)
-                _joblog(key, "timeout")
-                self.client.send_message(chat_id, t(lang, "job_timeout"))
-                s["state"] = "await_upload"
-                storage.save_session(chat_id, s)
-
-        import threading
-        threading.Timer(self.JOB_TIMEOUT_S, timeout).start()
-        self.jobs.submit(work, on_done=done, on_error=failed)
-
-    def deliver(self, chat_id, lang, key, result: dict):
-        spec = get_tool(key)
-        report = result.get("report", {})
-        status = report.get("status", "ok")
-        if status.startswith("fail"):
+    def _do_kill(self, chat_id, message, edit_id=None):
+        try:
+            monitor.kill_app(message)
+        except Exception as e:  # noqa: BLE001
+            log.exception("kill failed")
             self.client.send_message(
-                chat_id, t(lang, "failed",
-                           reason="; ".join(report.get("warnings", ["QA failed"]))[:200]))
-        preview = result.get("preview")
-        if preview and os.path.isfile(preview):
-            self.client.send_photo(chat_id, preview,
-                                   caption=t(lang, "done"))
-        warnings = [w for w in report.get("warnings", []) if w]
-        if warnings:
-            self.client.send_message(
-                chat_id, t(lang, "warnings_note",
-                           warnings="\n".join("• " + w for w in warnings[:4])))
-        for f in result.get("files", []):
-            p = f.get("path")
-            if p and os.path.isfile(p) and p != preview:
-                self.client.send_document(chat_id, p, caption=f.get("label"))
-        name = (spec.name_ar if lang == "ar" else spec.name_en) if spec else key
-        self.client.send_message(
-            chat_id, f"✅ {name}",
-            reply_markup=kb([[(t(lang, "another"), "another")],
-                             [(t(lang, "main_menu"), "home")]]))
-        s = storage.load_session(chat_id)
-        s["state"] = "await_upload"
-        storage.save_session(chat_id, s)
+                chat_id,
+                f"⚠️ القفل ما تمش: {type(e).__name__}. التطبيق لسه شغال غالبًا.",
+                reply_markup=panel_kb())
+            return
+        out = (f"🔴 التطبيق اتقفل للكل.\nالرسالة اللي بتظهر للمستخدمين:\n{message}")
+        if edit_id:
+            self._edit(chat_id, edit_id, out, back_kb())
+        else:
+            self.client.send_message(chat_id, out, reply_markup=panel_kb())
+
+    def _do_reopen(self, chat_id, message_id):
+        try:
+            monitor.reopen_app()
+        except Exception as e:  # noqa: BLE001
+            log.exception("reopen failed")
+            self._edit(chat_id, message_id,
+                       f"⚠️ الفتح ما تمش: {type(e).__name__}.", back_kb())
+            return
+        self._edit(chat_id, message_id, "🟢 التطبيق اتفتح تاني للكل ✅",
+                   back_kb())
