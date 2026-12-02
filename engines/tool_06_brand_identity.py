@@ -25,12 +25,12 @@ from typing import Dict, List, Tuple
 from .common import export, fonts
 from .common.palette import contrast_ratio, rgb_to_hex
 from .common.vecdoc import VecDoc, VPath, circle_path, rect_path
-from .tool_03_logo_refinement import load_svg
+from .common.svgload import load_svg
 from .tool_04_logo_variations import Piece, _bbox, _bounds, _fit_into, _mono, _paths_for, _recolor
 from .tool_09_typography_assistant import PAIRS, TONES
 
 TOOL = {
-    "number": 6, "key": "brand_identity",
+    "number": 3, "key": "brand_identity",
     "name_en": "Brand Identity Generator", "name_ar": "مولّد هوية البراند",
     "desc_en": "Send your logo. It builds a full identity around it: colour system, typography, graphic elements, "
                "pattern, social templates, business card, letterhead, envelope and packaging front. "
@@ -77,7 +77,7 @@ def _load_paths(svg: str) -> List[VPath]:
 
 
 def _palette(ctx: Ctx, workdir: str, src: str, warnings: List[str]):
-    from . import tool_05_colour_extractor as t5
+    from .common import colour_extract as t5
     r = t5.run([src], {}, os.path.join(workdir, "_palette"))
     with open(os.path.join(workdir, "_palette", "PALETTE.json"), encoding="utf-8") as f:
         data = json.load(f)

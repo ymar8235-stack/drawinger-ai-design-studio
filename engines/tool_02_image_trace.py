@@ -24,7 +24,7 @@ from .common.raster import render_to
 from .common.vecdoc import VecDoc, VPath, merge_with_holes
 
 TOOL = {
-    "number": 2, "key": "image_trace",
+    "number": 4, "key": "image_trace",
     "name_en": "AI Image Trace", "name_ar": "تحويل الصورة إلى فيكتور",
     "desc_en": "Convert a PNG/JPG/WebP logo into a true editable vector: "
                "SVG, vector PDF, transparent PNG and the colour palette.",

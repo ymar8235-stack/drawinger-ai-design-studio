@@ -6,7 +6,7 @@ from typing import Dict, List
 from .cat2 import tool_15_photo_enhancer as _impl
 
 TOOL = {
-    "number": 15, "key": "photo_enhancer",
+    "number": 9, "key": "photo_enhancer",
     "name_en": "Photo Enhancer", "name_ar": "تحسين الصور",
     "desc_en": "Denoise, fix colour cast, add local contrast and clean sharpening. "
                "Classical processing: it never invents detail.",

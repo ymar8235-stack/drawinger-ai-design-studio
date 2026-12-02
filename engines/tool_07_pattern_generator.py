@@ -23,12 +23,12 @@ from PIL import Image
 from .common import export, raster
 from .common.palette import rgb_to_hex
 from .common.vecdoc import VecDoc, VPath
-from .tool_03_logo_refinement import load_svg
+from .common.svgload import load_svg
 from .tool_04_logo_variations import (Piece, _bbox, _bounds, _mono, _paths_for,
                                       _recolor, split_symbol_type)
 
 TOOL = {
-    "number": 7, "key": "pattern_generator",
+    "number": 5, "key": "pattern_generator",
     "name_en": "Pattern Generator", "name_ar": "مولّد الأنماط",
     "desc_en": "Turns your logo (or its symbol) into a seamless repeating pattern: SVG and PDF vector tile, "
                "hi-res PNG tile and a 3x3 preview. Choose layout, density, rotation and colours.",

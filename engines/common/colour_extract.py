@@ -20,8 +20,8 @@ from typing import Dict, List, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .common import validation
-from .common.palette import (analogous, complementary, contrast_ratio,
+from . import validation
+from .palette import (analogous, complementary, contrast_ratio,
                              rgb_to_cmyk_estimate, rgb_to_hex)
 
 TOOL = {
@@ -54,9 +54,9 @@ def _dist(a, b) -> float:
 # ------------------------------------------------------------------ loading
 def _load(src: str, warnings: List[str]) -> np.ndarray:
     if src.lower().endswith(".svg"):
-        from .tool_03_logo_refinement import load_svg
-        from .tool_04_logo_variations import Piece, _bbox, _doc, _paths_for
-        from .common import raster
+        from .svgload import load_svg
+        from ..tool_04_logo_variations import Piece, _bbox, _doc, _paths_for
+        from . import raster
         W, H, items, w0 = load_svg(src)
         warnings += w0
         if not items:

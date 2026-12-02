@@ -6,7 +6,7 @@ from typing import Dict, List
 from .cat2 import tool_12_background_remover as _impl
 
 TOOL = {
-    "number": 12, "key": "bg_remover",
+    "number": 7, "key": "bg_remover",
     "name_en": "Background Remover", "name_ar": "إزالة الخلفية",
     "desc_en": "Cut out the subject with soft edges that keep hair detail. "
                "Transparent PNG, or on a white background.",

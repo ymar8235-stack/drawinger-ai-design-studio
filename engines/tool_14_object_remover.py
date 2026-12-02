@@ -10,7 +10,7 @@ _CELLS = [("tl", "Top left", "فوق شمال"), ("tc", "Top centre", "فوق ن
           ("bl", "Bottom left", "تحت شمال"), ("bc", "Bottom centre", "تحت نص"), ("br", "Bottom right", "تحت يمين")]
 
 TOOL = {
-    "number": 14, "key": "object_remover",
+    "number": 10, "key": "object_remover",
     "name_en": "Object Remover (partial)", "name_ar": "إزالة العناصر (جزئي)",
     "desc_en": "Removes a small object or distraction and fills the gap from the surrounding pixels. "
                "Partial: it works best on small areas (under about 10% of the photo) on plain or softly "

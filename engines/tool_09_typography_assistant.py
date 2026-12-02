@@ -25,7 +25,7 @@ LANGS = [("both", "Arabic + Latin", "عربي + إنجليزي"), ("arabic", "Ar
          ("latin", "Latin only", "إنجليزي بس")]
 
 TOOL = {
-    "number": 9, "key": "typography_assistant",
+    "number": 6, "key": "typography_assistant",
     "name_en": "Typography Assistant", "name_ar": "مساعد الخطوط",
     "desc_en": "Recommends Arabic and Latin fonts that fit your brand, shows your own text in them, and gives a "
                "type scale (sizes, weights, spacing). Curated rules, not AI. All fonts are free for commercial use.",

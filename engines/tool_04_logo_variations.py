@@ -21,10 +21,10 @@ import numpy as np
 from .common import export, raster
 from .common.palette import contrast_ratio, relative_luminance
 from .common.vecdoc import VecDoc, VPath, rect_path
-from .tool_03_logo_refinement import _orig_vpath, load_svg
+from .common.svgload import _orig_vpath, load_svg
 
 TOOL = {
-    "number": 4, "key": "logo_variations",
+    "number": 2, "key": "logo_variations",
     "name_en": "Logo Variations", "name_ar": "نسخ الشعار",
     "desc_en": "From your logo makes horizontal, vertical, symbol-only, type-only, black, white, "
                "light/dark background and alternative colour versions. Same identity, nothing redrawn.",

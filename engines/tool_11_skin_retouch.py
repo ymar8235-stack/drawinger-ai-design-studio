@@ -6,7 +6,7 @@ from typing import Dict, List
 from .cat2 import tool_11_skin_retouch as _impl
 
 TOOL = {
-    "number": 11, "key": "skin_retouch",
+    "number": 8, "key": "skin_retouch",
     "name_en": "AI Skin Retouch", "name_ar": "رتوش البشرة بالذكاء الاصطناعي",
     "desc_en": "Professional portrait retouch: blemish cleanup, tone balance, "
                "texture preserved (never plastic skin), facial light enhancement. "
