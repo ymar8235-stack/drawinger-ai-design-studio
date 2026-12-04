@@ -20,6 +20,7 @@ Why this shape
 
 Env vars (all optional; unset = feature idle, bot unchanged)
   FIREBASE_SA_JSON | FIREBASE_SA_B64   service-account key (JSON text, or base64 of it)
+  FIREBASE_SERVICE_ACCOUNT             same key, accepted as a fallback name (what Render holds)
   FIREBASE_PROJECT_ID                  override; default = project_id in the key
   FIREBASE_AUTH_BASE                   test only: emulator base URL. Skips OAuth.
   USERS_POLL_SECONDS                   default 60 (minimum 20)
@@ -57,6 +58,8 @@ def load_service_account(env=None):
     """Returns the key dict or None when not configured. Never logs the key."""
     env = os.environ if env is None else env
     raw = env.get("FIREBASE_SA_JSON", "").strip()
+    if not raw:
+        raw = env.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
     if not raw and env.get("FIREBASE_SA_B64", "").strip():
         try:
             raw = base64.b64decode(env["FIREBASE_SA_B64"].strip()).decode("utf-8")

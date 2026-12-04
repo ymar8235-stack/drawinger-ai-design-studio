@@ -58,6 +58,9 @@ class T(unittest.TestCase):
         with self.assertRaises(U.UsersError): U.load_service_account({"FIREBASE_SA_JSON": "{}"})
         with self.assertRaises(U.UsersError): U.load_service_account({"FIREBASE_SA_JSON": "nope"})
         self.assertEqual(U.FirebaseUsers.from_env({"FIREBASE_SA_JSON": json.dumps(sa), "FIREBASE_PROJECT_ID": "other"}).project_id, "other")
+    def test_sa_via_service_account_env(self):
+        sa = make_sa()
+        self.assertEqual(U.load_service_account({"FIREBASE_SERVICE_ACCOUNT": json.dumps(sa)})["project_id"], "demo-proj")
     def test_jwt_is_valid_rs256_with_right_claims(self):
         j = U.sign_jwt(make_sa(), 1000, "http://x/token"); h, c, s = j.split(".")
         pad = lambda x: x + "=" * (-len(x) % 4)
