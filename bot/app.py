@@ -15,6 +15,7 @@ import os
 import threading
 
 from . import monitor
+from . import users as fbusers
 
 log = logging.getLogger("drawinger.app")
 
@@ -40,6 +41,7 @@ def panel_kb():
     return _kb([
         [("📊 الإحصائيات", "stats")],
         [("⬇️ تحميلات GitHub", "gh")],
+        [("👤 المستخدمون", "users")],
         [("🔴 قفل التطبيق للكل", "kill"), ("🟢 فتح التطبيق", "reopen")],
     ])
 
@@ -57,8 +59,9 @@ def back_kb():
 
 
 class BotApp:
-    def __init__(self, client):
+    def __init__(self, client, users=None):
         self.client = client
+        self.users = users if users is not None else fbusers.FirebaseUsers.from_env()
         self._state = {}  # chat_id -> {"awaiting": "kill_msg"}
         self._lock = threading.Lock()
 
@@ -107,6 +110,13 @@ class BotApp:
                 self._state.pop(chat_id, None)
             self._do_kill(chat_id, text)
             return
+        if text.startswith("/users"):
+            self._users_screen(chat_id, None)
+            return
+        for cmd in ("/disable", "/enable", "/delete"):
+            if text == cmd or text.startswith(cmd + " ") or text.startswith(cmd + "@"):
+                self._user_cmd(chat_id, cmd[1:], text.split(None, 1)[1].strip() if " " in text else "")
+                return
         # any other message from admin -> show the panel
         self.client.send_message(chat_id, PANEL_TEXT, reply_markup=panel_kb())
 
@@ -143,6 +153,10 @@ class BotApp:
                        _kb([[("❌ إلغاء", "panel")]]))
         elif data == "reopen":
             self._do_reopen(chat_id, message_id)
+        elif data == "users":
+            self._users_screen(chat_id, message_id)
+        elif data[:3] in ("ud:", "ue:", "dx:", "dc:"):
+            self._user_cb(chat_id, message_id, data[:2], data[3:])
 
     # ---------------------------------------------------------- actions
     def _do_stats(self, chat_id, message_id):
@@ -245,3 +259,125 @@ class BotApp:
             return
         self._edit(chat_id, message_id, "🟢 التطبيق اتفتح تاني للكل ✅",
                    back_kb())
+
+    # ---------------------------------------------------------- user system
+    def _users_ready(self, chat_id, message_id=None) -> bool:
+        if self.users is not None and self.users.configured():
+            return True
+        text = "⚠️ نظام المستخدمين لسه متوصلش بمشروع Firebase."
+        if message_id:
+            self._edit(chat_id, message_id, text, back_kb())
+        else:
+            self.client.send_message(chat_id, text, parse_mode=None)
+        return False
+
+    @staticmethod
+    def _fmt_ms(ms) -> str:
+        if not ms:
+            return "؟"
+        import datetime
+        return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone(
+            datetime.timedelta(hours=2))).strftime("%Y-%m-%d %H:%M")
+
+    def _user_line(self, u) -> str:
+        flag = "⛔" if u["disabled"] else "•"
+        return "%s %s (%s) %s" % (flag, u["email"] or u["uid"], u["kind"], self._fmt_ms(u["created"]))
+
+    def _user_kb(self, u):
+        first = ("✅ تفعيل", "ue:" + u["uid"]) if u["disabled"] else ("🚫 تعطيل", "ud:" + u["uid"])
+        return _kb([[first, ("🗑 حذف", "dx:" + u["uid"])], [("⬅️ رجوع للوحة", "panel")]])
+
+    def alert_user(self, u):
+        """Called by the notifier for each new sign-up. Raises on failure so it is retried."""
+        text = ("🆕 مستخدم جديد سجّل في Drawinger\n"
+                "الإيميل: %s\nالطريقة: %s\nالوقت: %s\n\n/users لعرض الكل" % (
+                    u["email"] or "(بدون إيميل)", u["kind"], self._fmt_ms(u["created"])))
+        self.client.send_message(ADMIN_CHAT_ID, text, reply_markup=self._user_kb(u), parse_mode=None)
+
+    def _users_screen(self, chat_id, message_id):
+        if not self._users_ready(chat_id, message_id):
+            return
+        try:
+            us = self.users.list_users()
+        except Exception as e:  # noqa: BLE001
+            log.exception("list users failed")
+            text, kb = "⚠️ معرفتش أجيب المستخدمين: %s" % type(e).__name__, back_kb()
+        else:
+            off = sum(1 for u in us if u["disabled"])
+            lines = ["👤 المستخدمون: %d (معطّل: %d)" % (len(us), off)]
+            lines += [self._user_line(u) for u in us[:20]]
+            if len(us) > 20:
+                lines.append("… و%d كمان" % (len(us) - 20))
+            lines.append("\nللتحكم: /disable إيميل  |  /enable إيميل  |  /delete إيميل")
+            text, kb = "\n".join(lines), back_kb()
+        if message_id:
+            self._edit(chat_id, message_id, text, kb)
+        else:
+            self.client.send_message(chat_id, text, reply_markup=kb, parse_mode=None)
+
+    def _user_cmd(self, chat_id, cmd, who):
+        if not self._users_ready(chat_id):
+            return
+        if not who:
+            self.client.send_message(chat_id, "اكتب الإيميل بعد الأمر. مثال: /%s name@mail.com" % cmd,
+                                     parse_mode=None)
+            return
+        try:
+            u = self.users.find(who)
+        except Exception as e:  # noqa: BLE001
+            log.exception("find failed")
+            self.client.send_message(chat_id, "⚠️ فشل البحث: %s" % type(e).__name__, parse_mode=None)
+            return
+        if not u:
+            self.client.send_message(chat_id, "مفيش مستخدم بالاسم ده.", parse_mode=None)
+            return
+        if cmd == "delete":
+            self._confirm_delete(chat_id, None, u)
+        else:
+            self._apply(chat_id, None, u, "disable" if cmd == "disable" else "enable")
+
+    def _confirm_delete(self, chat_id, message_id, u):
+        text = ("🗑 حذف الحساب نهائيًا؟\n%s\nمش هيقدر يتسجّل بنفس الحساب تاني إلا لو سجّل من جديد. "
+                "ولا يمكن التراجع." % (u["email"] or u["uid"]))
+        kb = _kb([[("✅ احذف نهائيًا", "dc:" + u["uid"])], [("❌ إلغاء", "panel")]])
+        if message_id:
+            self._edit(chat_id, message_id, text, kb)
+        else:
+            self.client.send_message(chat_id, text, reply_markup=kb, parse_mode=None)
+
+    def _apply(self, chat_id, message_id, u, action):
+        try:
+            if action == "delete":
+                self.users.delete(u["uid"])
+            else:
+                self.users.set_disabled(u["uid"], action == "disable")
+        except Exception as e:  # noqa: BLE001
+            log.exception("%s failed", action)
+            out, kb = "⚠️ ما تمش: %s" % type(e).__name__, back_kb()
+        else:
+            label = {"disable": "⛔ اتعطّل", "enable": "✅ اتفعّل", "delete": "🗑 اتحذف"}[action]
+            out, kb = "%s: %s" % (label, u["email"] or u["uid"]), back_kb()
+        if message_id:
+            self._edit(chat_id, message_id, out, kb)
+        else:
+            self.client.send_message(chat_id, out, reply_markup=kb, parse_mode=None)
+
+    def _user_cb(self, chat_id, message_id, kind, uid):
+        if not self._users_ready(chat_id, message_id):
+            return
+        try:
+            u = self.users.find(uid)
+        except Exception as e:  # noqa: BLE001
+            self._edit(chat_id, message_id, "⚠️ فشل البحث: %s" % type(e).__name__, back_kb())
+            return
+        if not u:
+            self._edit(chat_id, message_id, "الحساب ده مش موجود (اتحذف قبل كده؟).", back_kb())
+            return
+        if kind == "ud":
+            self._apply(chat_id, message_id, u, "disable")
+        elif kind == "ue":
+            self._apply(chat_id, message_id, u, "enable")
+        elif kind == "dx":
+            self._confirm_delete(chat_id, message_id, u)
+        elif kind == "dc":
+            self._apply(chat_id, message_id, u, "delete")

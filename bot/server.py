@@ -77,6 +77,13 @@ def serve(token: str, public_url: str, port: int):
                 allowed_updates=["message", "callback_query"],
                 drop_pending_updates=False)
             log.info("webhook set, fully up")
+            app = state["app"]
+            if app.users is not None and app.users.configured():
+                import os
+                from .users import Notifier
+                Notifier(app.users, app.alert_user,
+                         int(os.environ.get("USERS_POLL_SECONDS", "60"))).start()
+                log.info("user sign-up alerts on (project %s)", app.users.project_id)
         except Exception:  # noqa: BLE001
             log.exception("background boot failed")
 
