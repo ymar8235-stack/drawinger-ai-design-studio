@@ -8,7 +8,7 @@
 
 </div>
 
-![واجهة Drawinger Studio بالعربية](https://drawinger.pages.dev/shot-design-ar-web.jpg)
+![واجهة Drawinger Studio بالعربية](assets/shot-design-ar-web.jpg)
 
 <div dir="rtl" align="right">
 
@@ -35,7 +35,7 @@ Drawinger Studio استوديو رسم فكتور وتصميم جرافيك لل
 
 | الواجهة الإنجليزية | ناتج وحدة الهوية البصرية (مثال) |
 | --- | --- |
-| ![الواجهة الإنجليزية](https://drawinger.pages.dev/shot-design-en-web.jpg) | ![ناتج وحدة الهوية البصرية](https://drawinger.pages.dev/shot-brand-web.jpg) |
+| ![الواجهة الإنجليزية](assets/shot-design-en-web.jpg) | ![ناتج وحدة الهوية البصرية](assets/shot-brand-web.jpg) |
 
 ## التحميل
 
