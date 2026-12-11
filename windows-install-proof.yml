@@ -1,0 +1,150 @@
+name: windows-install-proof
+
+on:
+  push:
+    branches: [ ci/windows-install-proof ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      SETUP: Drawinger-Setup-1.0.2.exe
+      SETUP_URL: https://github.com/ymar8235-stack/drawinger-ai-design-studio/releases/download/v1.0.2/Drawinger-Setup-1.0.2.exe
+      EXPECTED_SHA256: a9cba952dfad4438b1adf328a8b7c476e7b7221b46b7a614f663b4521fbc6c19
+      EXPECTED_ASAR_BYTES: "152720192"
+      INSTALL_DIR: ${{ github.workspace }}\install-root
+    steps:
+      - name: runner facts
+        shell: pwsh
+        run: |
+          "host: $env:COMPUTERNAME"
+          "os: $((Get-CimInstance Win32_OperatingSystem).Caption) build $((Get-CimInstance Win32_OperatingSystem).BuildNumber)"
+          "user: $env:USERNAME  localappdata: $env:LOCALAPPDATA"
+          "session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)"
+          (Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model | Format-List | Out-String) | Tee-Object -FilePath evidence-runner.txt
+
+      - name: download the public release asset, anonymously
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          curl.exe -L --fail --retry 3 --silent --show-error -o $env:SETUP $env:SETUP_URL
+          if (-not (Test-Path $env:SETUP)) { throw "download failed" }
+          $len = (Get-Item $env:SETUP).Length
+          "downloaded bytes: $len" | Tee-Object -FilePath evidence-download.txt -Append
+
+      - name: verify sha256 before touching it
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash -Algorithm SHA256 $env:SETUP).Hash.ToLower()
+          "sha256: $h" | Tee-Object -FilePath evidence-download.txt -Append
+          "expected: $env:EXPECTED_SHA256" | Tee-Object -FilePath evidence-download.txt -Append
+          if ($h -ne $env:EXPECTED_SHA256) { throw "HASH MISMATCH: got $h" }
+
+      - name: pre-install state
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Drawinger'
+          "install dir exists before: $(Test-Path $dir)" | Tee-Object -FilePath evidence-install.txt -Append
+          $keys = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+            ForEach-Object { (Get-ItemProperty $_.PSPath).DisplayName }
+          "drawinger keys before: $(($keys | Where-Object { $_ -like '*Drawinger*' }).Count)" | Tee-Object -FilePath evidence-install.txt -Append
+          "shortcuts before: $((Get-ChildItem "$env:USERPROFILE\Desktop" -Filter '*.lnk' -ErrorAction SilentlyContinue).Count)" | Tee-Object -FilePath evidence-install.txt -Append
+
+      - name: silent install with /S
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process -FilePath ".\$env:SETUP" -ArgumentList '/S' -PassThru -Wait
+          $sw.Stop()
+          "installer exit code: $($p.ExitCode)" | Tee-Object -FilePath evidence-install.txt -Append
+          "installer wall clock: $([math]::Round($sw.Elapsed.TotalSeconds,1)) s" | Tee-Object -FilePath evidence-install.txt -Append
+          Start-Sleep -Seconds 15
+          $left = Get-Process -Name '*Drawinger*','*Un_A*' -ErrorAction SilentlyContinue
+          "installer processes still running after wait: $(($left | Measure-Object).Count)" | Tee-Object -FilePath evidence-install.txt -Append
+
+      - name: installed tree
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Drawinger'
+          "install dir exists: $(Test-Path $dir)" | Tee-Object -FilePath evidence-install.txt -Append
+          if (-not (Test-Path $dir)) { throw "install dir missing after silent install" }
+          $files = Get-ChildItem -Recurse -File $dir
+          "files: $($files.Count)  bytes: $(($files | Measure-Object Length -Sum).Sum)" | Tee-Object -FilePath evidence-install.txt -Append
+          $files | ForEach-Object { $_.FullName.Substring($dir.Length) + "  " + $_.Length } | Sort-Object | Set-Content installed-tree.txt
+          $asar = Join-Path $dir 'resources\app.asar'
+          if (Test-Path $asar) {
+            $ab = (Get-Item $asar).Length
+            "resources/app.asar bytes: $ab (expected $env:EXPECTED_ASAR_BYTES)" | Tee-Object -FilePath evidence-install.txt -Append
+            if ("$ab" -ne $env:EXPECTED_ASAR_BYTES) { throw "asar size mismatch: $ab" }
+          } else { throw "resources/app.asar missing" }
+          $exe = Join-Path $dir 'Drawinger.exe'
+          "exe exists: $(Test-Path $exe)" | Tee-Object -FilePath evidence-install.txt -Append
+          $vi = (Get-Item $exe).VersionInfo
+          "version: FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion) Description=$($vi.FileDescription)" | Tee-Object -FilePath evidence-install.txt -Append
+          $un = Get-ChildItem -Recurse -Filter 'Uninstall*.exe' $dir -ErrorAction SilentlyContinue
+          "uninstaller: $(($un | ForEach-Object { $_.FullName + ' ' + $_.Length }) -join '; ')" | Tee-Object -FilePath evidence-install.txt -Append
+          Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = Get-ItemProperty $_.PSPath
+            if ($p.DisplayName -like '*Drawinger*') { "registry: $($p.DisplayName) | $($p.DisplayVersion) | $($p.InstallLocation)" | Tee-Object -FilePath evidence-install.txt -Append }
+          }
+          Get-ChildItem "$env:USERPROFILE\Desktop","$env:APPDATA\Microsoft\Windows\Start Menu" -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*Drawinger*' } | ForEach-Object { "shortcut: $($_.FullName)" | Tee-Object -FilePath evidence-install.txt -Append }
+
+      - name: launch and hold
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Drawinger\Drawinger.exe'
+          $p = Start-Process -FilePath $exe -PassThru
+          "started pid $($p.Id)" | Tee-Object -FilePath evidence-launch.txt -Append
+          Start-Sleep -Seconds 45
+          $p.Refresh()
+          "alive after 45s: $(-not $p.HasExited)" | Tee-Object -FilePath evidence-launch.txt -Append
+          if ($p.HasExited) { "exit code: $($p.ExitCode)" | Tee-Object -FilePath evidence-launch.txt -Append; throw "the app exited within 45 seconds" }
+          "main window title: '$($p.MainWindowTitle)'" | Tee-Object -FilePath evidence-launch.txt -Append
+          "responding: $($p.Responding)" | Tee-Object -FilePath evidence-launch.txt -Append
+          Get-Process | Where-Object { $_.ProcessName -like '*Drawinger*' } | Select-Object Id,ProcessName,Responding,WorkingSet64,MainWindowTitle | Format-Table -AutoSize | Out-String -Width 200 | Tee-Object -FilePath evidence-launch.txt -Append
+          try {
+            Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+            $b = New-Object Drawing.Bitmap 1920,1080
+            $g = [Drawing.Graphics]::FromImage($b)
+            $g.CopyFromScreen(0,0,0,0,$b.Size)
+            $b.Save((Join-Path $PWD 'screen-after-launch.png'))
+            "screenshot: saved" | Tee-Object -FilePath evidence-launch.txt -Append
+          } catch { "screenshot: failed $($_.Exception.Message)" | Tee-Object -FilePath evidence-launch.txt -Append }
+          Get-Process | Where-Object { $_.ProcessName -like '*Drawinger*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 5
+          "processes after stop: $((Get-Process | Where-Object { $_.ProcessName -like '*Drawinger*' } | Measure-Object).Count)" | Tee-Object -FilePath evidence-launch.txt -Append
+
+      - name: uninstall and check what is left
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Drawinger'
+          $un = Get-ChildItem -Recurse -Filter 'Uninstall*.exe' $dir -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $un) { throw "no uninstaller found" }
+          "uninstaller: $($un.FullName)" | Tee-Object -FilePath evidence-uninstall.txt -Append
+          $p = Start-Process -FilePath $un.FullName -ArgumentList '/S' -PassThru -Wait
+          "uninstaller exit code: $($p.ExitCode)" | Tee-Object -FilePath evidence-uninstall.txt -Append
+          Start-Sleep -Seconds 20
+          "install dir exists after uninstall: $(Test-Path $dir)" | Tee-Object -FilePath evidence-uninstall.txt -Append
+          $files = if (Test-Path $dir) { (Get-ChildItem -Recurse -File $dir | Measure-Object).Count } else { 0 }
+          "files left in install dir: $files" | Tee-Object -FilePath evidence-uninstall.txt -Append
+          $keys = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty $_.PSPath).DisplayName }
+          "drawinger registry keys after uninstall: $(($keys | Where-Object { $_ -like '*Drawinger*' }).Count)" | Tee-Object -FilePath evidence-uninstall.txt -Append
+          "desktop shortcut after uninstall: $((Get-ChildItem "$env:USERPROFILE\Desktop" -Filter '*Drawinger*' -ErrorAction SilentlyContinue | Measure-Object).Count)" | Tee-Object -FilePath evidence-uninstall.txt -Append
+
+      - name: upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-install-proof
+          path: |
+            evidence-*.txt
+            installed-tree.txt
+            screen-after-launch.png
+          if-no-files-found: warn
+          retention-days: 14
