@@ -15,8 +15,8 @@ jobs:
     env:
       SETUP: Drawinger-Setup-1.0.2.exe
       SETUP_URL: https://github.com/ymar8235-stack/drawinger-ai-design-studio/releases/download/v1.0.2/Drawinger-Setup-1.0.2.exe
-      EXPECTED_SHA256: a9cba952dfad4438b1adf328a8b7c476e7b7221b46b7a614f663b4521fbc6c19
-      EXPECTED_ASAR_BYTES: "152720192"
+      EXPECTED_SHA256: cb9ce382776e2e48b0d8dc54c613704fec26bff9d433207f168121615b1b73fd
+      EXPECTED_ASAR_BYTES: "152727591"
       INSTALL_DIR: ${{ github.workspace }}\install-root
     steps:
       - name: runner facts
@@ -101,10 +101,10 @@ jobs:
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Drawinger\Drawinger.exe'
           $p = Start-Process -FilePath $exe -PassThru
           "started pid $($p.Id)" | Tee-Object -FilePath evidence-launch.txt -Append
-          Start-Sleep -Seconds 45
+          Start-Sleep -Seconds 70
           $p.Refresh()
-          "alive after 45s: $(-not $p.HasExited)" | Tee-Object -FilePath evidence-launch.txt -Append
-          if ($p.HasExited) { "exit code: $($p.ExitCode)" | Tee-Object -FilePath evidence-launch.txt -Append; throw "the app exited within 45 seconds" }
+          "alive after 70s: $(-not $p.HasExited)" | Tee-Object -FilePath evidence-launch.txt -Append
+          if ($p.HasExited) { "exit code: $($p.ExitCode)" | Tee-Object -FilePath evidence-launch.txt -Append; throw "the app exited within 70 seconds" }
           "main window title: '$($p.MainWindowTitle)'" | Tee-Object -FilePath evidence-launch.txt -Append
           "responding: $($p.Responding)" | Tee-Object -FilePath evidence-launch.txt -Append
           Get-Process | Where-Object { $_.ProcessName -like '*Drawinger*' } | Select-Object Id,ProcessName,Responding,WorkingSet64,MainWindowTitle | Format-Table -AutoSize | Out-String -Width 200 | Tee-Object -FilePath evidence-launch.txt -Append
