@@ -246,9 +246,10 @@ class BotApp:
                        f"⚠️ معرفتش أجيب الإحصائيات دلوقتي: {type(e).__name__}{warn}",
                        back_kb())
             with self._lock:
+                prev = self._panel.get(chat_id) or {}
                 self._panel[chat_id] = {"screen": "stats", "message_id": message_id,
                                         "rendered": time.time(), "fetched": last,
-                                        "seen": time.time()}
+                                        "seen": prev.get("seen") or time.time()}
             return
 
         stamp = _clock(_dt.datetime.fromtimestamp(fetched, CAIRO))
@@ -310,9 +311,12 @@ class BotApp:
                   "أو لما تدوس على أي زرار."]
         self._edit(chat_id, message_id, "\n".join(lines), back_kb())
         with self._lock:
+            prev = self._panel.get(chat_id) or {}
             self._panel[chat_id] = {"screen": "stats", "message_id": message_id,
                                     "rendered": time.time(), "fetched": fetched,
-                                    "seen": time.time()}
+                                    # only a real press counts as activity; the timer must
+                                    # not keep itself alive for ever
+                                    "seen": prev.get("seen") or time.time()}
 
     @staticmethod
     def _site_lines() -> list:
