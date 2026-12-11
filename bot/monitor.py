@@ -17,6 +17,7 @@ Env vars (never hardcoded secrets):
 from __future__ import annotations
 
 import os
+import re
 
 import requests
 
@@ -86,3 +87,84 @@ def github_downloads() -> list:
             rows.append((rel.get("tag_name", "?"), a.get("name", "?"),
                          int(a.get("download_count", 0))))
     return rows
+
+def _version_key(tag: str):
+    """'v1.0.2' / '1.0.1-windows' -> (1, 0, 2). None when the tag has no version."""
+    m = re.search(r"(\d+(?:\.\d+)*)", tag or "")
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def releases() -> list:
+    """Published (not draft, not prerelease) releases, newest version first."""
+    repo = os.environ.get("GITHUB_REPO", "ymar8235-stack/drawinger-ai-design-studio")
+    headers = {"Accept": "application/vnd.github+json"}
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    r = requests.get(f"https://api.github.com/repos/{repo}/releases",
+                     headers=headers, timeout=TIMEOUT)
+    r.raise_for_status()
+    rels = [x for x in r.json() if not x.get("draft") and not x.get("prerelease")]
+
+    def key(rel):
+        v = _version_key(rel.get("tag_name", ""))
+        return (v is not None, v or (), rel.get("published_at") or "")
+
+    rels.sort(key=key, reverse=True)
+    return rels
+
+
+def _is_installer(name: str) -> bool:
+    """The app itself, not a side file such as the face-enhance model."""
+    return bool(re.search(r"(setup|portable).*\.exe$", name or "", re.I))
+
+
+def download_summary() -> dict:
+    """Downloads per release, newest version first.
+
+    current = the release with the highest version number (not whatever GitHub
+    calls "latest"), so a new release counts itself with no code change. A
+    release with no downloads yet reports 0.
+    """
+    rows, total = [], 0
+    for rel in releases():
+        assets = [(a.get("name", "?"), int(a.get("download_count", 0) or 0))
+                  for a in rel.get("assets", [])]
+        n = sum(c for _, c in assets)
+        total += n
+        installer = sum(c for name, c in assets if _is_installer(name))
+        rows.append((rel.get("tag_name", "?"), assets, n, installer))
+    return {"rows": rows, "total": total,
+            "current_tag": rows[0][0] if rows else None,
+            "current": rows[0][3] if rows else 0,
+            "current_all_assets": rows[0][2] if rows else 0}
+
+
+def site_numbers() -> dict:
+    """The site counter, normalised. It has been both flat
+    {downloads, visits, guide, days, updated} and nested {total:{...}, today:{...}},
+    so read either shape instead of showing 0 for fields that moved."""
+    raw = site_stats()
+    total = raw.get("total") if isinstance(raw.get("total"), dict) else raw
+    today = raw.get("today") if isinstance(raw.get("today"), dict) else {}
+
+    def num(src, *keys):
+        for k in keys:
+            try:
+                if src.get(k) is not None:
+                    return int(src.get(k) or 0)
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    return {"visits": num(total, "visits"),
+            "downloads": num(total, "downloads", "app_clicks"),
+            "guide": num(total, "guide", "guide_clicks"),
+            "days": num(raw, "days"),
+            "updated": raw.get("updated") or "",
+            "has_today": bool(today),
+            "today": {"visits": num(today, "visits"),
+                      "downloads": num(today, "downloads", "app_clicks"),
+                      "guide": num(today, "guide", "guide_clicks")}}

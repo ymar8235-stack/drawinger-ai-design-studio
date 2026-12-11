@@ -24,10 +24,14 @@ ADMIN_CHAT_ID = int(os.environ.get("ADMIN_CHAT_ID", "6401869951"))
 PANEL_TEXT = "لوحة تحكم Drawinger 🛠\nاختار من تحت:"
 
 # Ahmed 16:37: default close message, no link.
-DEFAULT_KILL_MESSAGE = ("هذه النسخة لم تعد متاحة. حمّل النسخة الجديدة.\n"
-                        "This version is unavailable. Please download the new version.")
+DEFAULT_KILL_MESSAGE = (
+    "الإصدار اللي معاك وقف خلاص. نزّل النسخة الجديدة 1.0.2 من دراوينجر وكمّل شغلك عادي، وملفاتك المحفوظة مش هتتأثر.\n"
+    "الموقع: drawinger.pages.dev\n"
+    "لينك التحميل المباشر:\n"
+    "https://github.com/ymar8235-stack/drawinger-ai-design-studio/releases/download/v1.0.2/Drawinger-Setup-1.0.2.exe")
 
-CONFIRM_KILL = ("🔴 قفل التطبيق للكل؟\n\nالرسالة اللي هتظهر للمستخدمين:\n"
+CONFIRM_KILL = ("🔴 قفل النسخ القديمة؟\n\nهيقفل كل نسخة أقدم من 1.0.2، والنسخ الأحدث هتفضل شغالة.\n"
+                "الرسالة اللي هتظهر للمستخدمين:\n"
                 + DEFAULT_KILL_MESSAGE)
 AWAIT_KILL_MSG = ("اكتب الرسالة اللي هتظهر للمستخدمين.\nأو ابعت: إلغاء")
 
@@ -42,7 +46,7 @@ def panel_kb():
         [("📊 الإحصائيات", "stats")],
         [("⬇️ تحميلات GitHub", "gh")],
         [("👤 المستخدمون", "users")],
-        [("🔴 قفل التطبيق للكل", "kill"), ("🟢 فتح التطبيق", "reopen")],
+        [("🔴 قفل النسخ القديمة", "kill"), ("🟢 فتح التطبيق", "reopen")],
     ])
 
 
@@ -176,7 +180,13 @@ class BotApp:
         live = s.get("live", "؟")
         total = s.get("total", "؟")
         kill = s.get("kill") or {}
-        status = "🔴 مقفول" if kill.get("active") else "🟢 شغال"
+        only = kill.get("only_below") or ""
+        if not kill.get("active"):
+            status = "🟢 شغال"
+        elif only:
+            status = f"🔴 مقفول للنسخ الأقدم من {only} (النسخ الأحدث شغالة)"
+        else:
+            status = "🔴 مقفول للكل"
         lines = ["📊 الإحصائيات دلوقتي:",
                  f"👥 المستخدمون المتصلون (آخر ١٥ دقيقة): {live}",
                  f"📥 إجمالي التثبيتات: {total}",
@@ -191,46 +201,54 @@ class BotApp:
 
     @staticmethod
     def _site_lines() -> list:
-        """Website numbers (visits, button clicks). Never breaks the stats screen."""
+        """Site numbers plus GitHub's count for the current release. Never breaks the stats screen."""
+        lines = [""]
         try:
-            w = monitor.site_stats()
-            t, d = w.get("total") or {}, w.get("today") or {}
+            w = monitor.site_numbers()
 
-            def n(x, k):
-                return int(x.get(k, 0))
+            def today(k):
+                return f" (النهاردة {w['today'][k]})" if w["has_today"] else ""
 
-            lines = ["", "🌐 الموقع (drawinger.pages.dev):",
-                     f"👁 الزيارات: النهاردة {n(d, 'visits')} | الإجمالي {n(t, 'visits')}",
-                     f"🖱 ضغطات زر تحميل التطبيق: النهاردة {n(d, 'app_clicks')} | الإجمالي {n(t, 'app_clicks')}",
-                     f"📘 ضغطات زر الدليل: النهاردة {n(d, 'guide_clicks')} | الإجمالي {n(t, 'guide_clicks')}",
-                     "(الضغطات مش تحميلات كاملة. التحميلات الحقيقية من GitHub تحت.)"]
+            lines += ["🌐 الموقع (drawinger.pages.dev):",
+                      f"👁 الزيارات: {w['visits']}{today('visits')}",
+                      f"🖱 ضغطات زر تحميل التطبيق: {w['downloads']}{today('downloads')}"
+                      " — كل النسخ من أول ما العداد اشتغل، والزر دلوقتي بيوصّل على 1.0.2",
+                      f"📘 ضغطات زر الدليل: {w['guide']}{today('guide')}"]
         except Exception:  # noqa: BLE001
             log.exception("site stats failed")
-            lines = ["", "🌐 الموقع: معرفتش أجيب أرقامه دلوقتي."]
+            lines += ["🌐 الموقع: معرفتش أجيب أرقامه دلوقتي."]
         try:
-            gh = sum(c for _, _, c in monitor.github_downloads())
-            lines.append(f"⬇️ تحميلات التطبيق الفعلية (GitHub): {gh}")
+            d = monitor.download_summary()
+            if d["current_tag"]:
+                lines += ["",
+                          f"⬇️ تحميلات {d['current_tag']} من GitHub (ملف التثبيت): {d['current']}",
+                          f"(إجمالي كل النسخ على GitHub: {d['total']})"]
+            else:
+                lines.append("⬇️ GitHub: مفيش إصدارات لسه.")
         except Exception:  # noqa: BLE001
             log.exception("github total failed")
+            lines.append("⬇️ GitHub: معرفتش أجيب التحميلات دلوقتي.")
         return lines
 
     def _do_gh(self, chat_id, message_id):
         try:
-            rows = monitor.github_downloads()
+            d = monitor.download_summary()
         except Exception as e:  # noqa: BLE001
             log.exception("github downloads failed")
             self._edit(chat_id, message_id,
                        f"⚠️ معرفتش أجيب تحميلات GitHub: {type(e).__name__}",
                        back_kb())
             return
-        if not rows:
+        if not d["rows"]:
             self._edit(chat_id, message_id, "مفيش إصدارات على GitHub لسه.",
                        back_kb())
             return
-        total = sum(c for _, _, c in rows)
-        lines = [f"⬇️ تحميلات GitHub (الإجمالي: {total}):"]
-        for tag, name, c in rows:
-            lines.append(f"• {name} ({tag}): {c}")
+        lines = [f"⬇️ تحميلات GitHub (الإجمالي: {d['total']}):"]
+        for tag, assets, n, _installer in d["rows"]:
+            mark = " ⭐ النسخة الحالية" if tag == d["current_tag"] else ""
+            lines.append(f"• {tag}{mark}: {n}")
+            for name, c in assets:
+                lines.append(f"   – {name}: {c}")
         self._edit(chat_id, message_id, "\n".join(lines), back_kb())
 
     def _do_kill(self, chat_id, message, edit_id=None):
