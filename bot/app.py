@@ -10,9 +10,17 @@ No design tools remain in this bot.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import logging
 import os
 import threading
+import time
+
+try:  # Cairo time, with DST, whatever the server's own clock is set to
+    from zoneinfo import ZoneInfo
+    CAIRO = ZoneInfo("Africa/Cairo")
+except Exception:  # noqa: BLE001 - no tz database on the box
+    CAIRO = _dt.timezone(_dt.timedelta(hours=2))
 
 from . import monitor
 from . import users as fbusers
@@ -34,6 +42,25 @@ CONFIRM_KILL = ("🔴 قفل النسخ القديمة؟\n\nهيقفل كل نس
                 "الرسالة اللي هتظهر للمستخدمين:\n"
                 + DEFAULT_KILL_MESSAGE)
 AWAIT_KILL_MSG = ("اكتب الرسالة اللي هتظهر للمستخدمين.\nأو ابعت: إلغاء")
+
+# The panel keeps itself current: the stats screen re-renders in place on a timer
+# while it is the last thing the admin saw, and stops once the chat goes quiet.
+REFRESH_SECONDS = int(os.environ.get("PANEL_REFRESH_SECONDS", "300"))
+PANEL_ACTIVE_SECONDS = int(os.environ.get("PANEL_ACTIVE_SECONDS", "1800"))
+_AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+
+def _ar(n) -> str:
+    return str(n).translate(_AR_DIGITS)
+
+
+def _now():
+    """Real current time in Cairo, never the server's UTC clock."""
+    return _dt.datetime.now(CAIRO)
+
+
+def _clock(dt=None) -> str:
+    return (dt or _now()).strftime("%I:%M %p").lstrip("0").replace("AM", "ص").replace("PM", "م")
 
 
 def _vkey(v: str):
@@ -74,6 +101,10 @@ class BotApp:
         self.users = users if users is not None else fbusers.FirebaseUsers.from_env()
         self._state = {}  # chat_id -> {"awaiting": "kill_msg"}
         self._lock = threading.Lock()
+        # chat_id -> {screen, message_id, rendered, fetched, seen}: the message the
+        # admin is looking at, so the stats screen can refresh itself in place
+        self._panel = {}
+        threading.Thread(target=self._refresh_loop, daemon=True).start()
 
     # ---------------------------------------------------------- helpers
     def _is_admin(self, chat_id) -> bool:
@@ -89,6 +120,27 @@ class BotApp:
         except Exception:  # noqa: BLE001
             log.exception("edit failed; sending new message")
             self.client.send_message(chat_id, text, reply_markup=kb or back_kb())
+
+    # ---------------------------------------------------------- auto refresh
+    def _refresh_loop(self):
+        while True:
+            time.sleep(15)
+            try:
+                now = time.time()
+                with self._lock:
+                    items = list(self._panel.items())
+                for chat_id, st in items:
+                    if st.get("screen") != "stats":
+                        continue
+                    if now - st.get("seen", 0) > PANEL_ACTIVE_SECONDS:
+                        with self._lock:
+                            self._panel.pop(chat_id, None)  # chat went quiet: stop
+                        continue
+                    if now - st.get("rendered", 0) < REFRESH_SECONDS:
+                        continue
+                    self._do_stats(chat_id, st.get("message_id"), auto=True)
+            except Exception:  # noqa: BLE001
+                log.exception("panel refresh failed")
 
     # ---------------------------------------------------------- updates
     def handle_update(self, up: dict):
@@ -144,6 +196,8 @@ class BotApp:
             self.client.answer_callback_query(cb.get("id"))
         except Exception:  # noqa: BLE001
             pass
+        with self._lock:
+            self._panel.pop(chat_id, None)  # a press always wins over the timer
         if data == "panel":
             with self._lock:
                 self._state.pop(chat_id, None)
@@ -169,24 +223,36 @@ class BotApp:
             self._user_cb(chat_id, message_id, data[:2], data[3:])
 
     # ---------------------------------------------------------- actions
-    def _do_stats(self, chat_id, message_id):
+    def _do_stats(self, chat_id, message_id, auto=False):
         if not monitor.monitor_configured():
             self._edit(chat_id, message_id,
                        "⚠️ سيرفر المراقبة لسه متظبطش عندي (MONITOR_BASE_URL).",
                        back_kb())
             return
-        self._edit(chat_id, message_id, "⏳ بجيب الأرقام… (السيرفر بيصحى لو كان نايم)", back_kb())
+        if not auto:
+            self._edit(chat_id, message_id, "⏳ بجيب الأرقام… (السيرفر بيصحى لو كان نايم)", back_kb())
         try:
-            s = monitor.get_stats()
+            s = monitor.get_stats()  # fetched now, on every press and every refresh
+            fetched = time.time()
         except Exception as e:  # noqa: BLE001
             log.exception("stats failed")
+            with self._lock:
+                last = (self._panel.get(chat_id) or {}).get("fetched")
+            warn = ""
+            if last:
+                warn = ("\nآخر أرقام وصلت كانت الساعة %s — دي مش أرقام لايف."
+                        % _clock(_dt.datetime.fromtimestamp(last, CAIRO)))
             self._edit(chat_id, message_id,
-                       f"⚠️ معرفتش أجيب الإحصائيات: {type(e).__name__}",
+                       f"⚠️ معرفتش أجيب الإحصائيات دلوقتي: {type(e).__name__}{warn}",
                        back_kb())
+            with self._lock:
+                self._panel[chat_id] = {"screen": "stats", "message_id": message_id,
+                                        "rendered": time.time(), "fetched": last,
+                                        "seen": time.time()}
             return
 
-        import datetime as _dt
-        now = _dt.datetime.now().strftime("%I:%M %p").lstrip("0").replace("AM", "ص").replace("PM", "م")
+        stamp = _clock(_dt.datetime.fromtimestamp(fetched, CAIRO))
+        age = time.time() - fetched
 
         live = s.get("live", 0)
         total = s.get("total", 0)
@@ -211,8 +277,10 @@ class BotApp:
             install_line = f"📱 أجهزة فتحت البرنامج من آخر ريستارت للسيرفر: {total}"
             note = "(العداد بيبدأ من أول ما السيرفر يشتغل، والريستارت بيمسحه)"
         lines = ["📊 دراوينجر — الأرقام",
-                 f"🕒 آخر تحديث: {now}",
-                 "",
+                 f"🕒 آخر تحديث: {stamp} (القاهرة)"]
+        if age > 60:
+            lines.append("⚠️ الأرقام دي أقدم من دقيقة — مش لايف.")
+        lines += ["",
                  f"👥 فاتحين البرنامج دلوقتي (آخر ١٥ دقيقة): {live}",
                  install_line,
                  f"🆕 منها النهاردة: {today}",
@@ -237,8 +305,14 @@ class BotApp:
             lines += ["", f"⚠️ محاولات اتصال مرفوضة من أول تشغيل السيرفر: {bad}",
                       "   يعني أجهزة حاولت تسجل والسيرفر رفض صيغة الطلب — دي أجهزة شغالة ومش محسوبة."]
 
-        lines += ["", f"الحالة: {state}"]
+        lines += ["", f"الحالة: {state}", "",
+                  f"🔄 بيتحدث لوحده كل {_ar(max(1, REFRESH_SECONDS // 60))} دقايق، "
+                  "أو لما تدوس على أي زرار."]
         self._edit(chat_id, message_id, "\n".join(lines), back_kb())
+        with self._lock:
+            self._panel[chat_id] = {"screen": "stats", "message_id": message_id,
+                                    "rendered": time.time(), "fetched": fetched,
+                                    "seen": time.time()}
 
     @staticmethod
     def _site_lines() -> list:
@@ -355,6 +429,8 @@ class BotApp:
     def _users_screen(self, chat_id, message_id):
         if not self._users_ready(chat_id, message_id):
             return
+        if message_id:
+            self._edit(chat_id, message_id, "⏳ بجيب المستخدمين…", back_kb())
         try:
             us = self.users.list_users()
         except Exception as e:  # noqa: BLE001

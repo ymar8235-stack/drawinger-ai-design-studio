@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 
 import requests
 
@@ -29,6 +30,16 @@ TIMEOUT = 100  # free tier sleeps; a cold start has been measured at >90s
 
 def _base() -> str:
     return os.environ.get("MONITOR_BASE_URL", "").rstrip("/")
+
+
+def _nc(url: str) -> str:
+    """Cache-buster. A CDN or proxy in front of the site or the monitor can answer
+    with a minutes-old copy, which is exactly how a panel ends up showing old
+    numbers; a fresh query string forces the origin."""
+    return url + ("&" if "?" in url else "?") + "_=%d" % int(time.time() * 1000)
+
+
+NO_CACHE = {"Cache-Control": "no-cache", "Pragma": "no-cache"}
 
 
 def _headers() -> dict:
@@ -56,15 +67,15 @@ def _once(method: str, url: str, **kw):
 
 
 def get_stats() -> dict:
-    r = _once("GET", _base() + os.environ.get("MONITOR_STATS_PATH", "/api/stats"),
-              headers=_headers())
+    url = _base() + os.environ.get("MONITOR_STATS_PATH", "/api/stats")
+    r = _once("GET", _nc(url), headers={**_headers(), **NO_CACHE})
     return r.json()
 
 
 def site_stats() -> dict:
     """Website counters (public JSON, plain GET, no key). Raises on failure."""
     url = os.environ.get("SITE_STATS_URL", "https://drawinger.pages.dev/stats")
-    r = requests.get(url, timeout=20)
+    r = requests.get(_nc(url), timeout=20, headers=NO_CACHE)
     r.raise_for_status()
     return r.json()
 
