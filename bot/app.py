@@ -36,6 +36,12 @@ CONFIRM_KILL = ("🔴 قفل النسخ القديمة؟\n\nهيقفل كل نس
 AWAIT_KILL_MSG = ("اكتب الرسالة اللي هتظهر للمستخدمين.\nأو ابعت: إلغاء")
 
 
+def _vkey(v: str):
+    import re
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", v or "")
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
 def _kb(rows):
     return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row]
                                 for row in rows]}
@@ -169,7 +175,7 @@ class BotApp:
                        "⚠️ سيرفر المراقبة لسه متظبطش عندي (MONITOR_BASE_URL).",
                        back_kb())
             return
-        self._edit(chat_id, message_id, "⏳ بجيب الإحصائيات… (السيرفر بيصحى لو كان نايم)", back_kb())
+        self._edit(chat_id, message_id, "⏳ بجيب الأرقام… (السيرفر بيصحى لو كان نايم)", back_kb())
         try:
             s = monitor.get_stats()
         except Exception as e:  # noqa: BLE001
@@ -178,57 +184,80 @@ class BotApp:
                        f"⚠️ معرفتش أجيب الإحصائيات: {type(e).__name__}",
                        back_kb())
             return
-        live = s.get("live", "؟")
-        total = s.get("total", "؟")
+
+        import datetime as _dt
+        now = _dt.datetime.now().strftime("%I:%M %p").lstrip("0").replace("AM", "ص").replace("PM", "م")
+
+        live = s.get("live", 0)
+        total = s.get("total", 0)
+        today = s.get("today", 0)
+        versions = s.get("versions") or {}
         kill = s.get("kill") or {}
         only = kill.get("only_below") or ""
+
         if not kill.get("active"):
-            status = "🟢 شغال"
+            state = "🟢 شغال لكل النسخ"
         elif only:
-            status = f"🔴 مقفول للنسخ الأقدم من {only} (النسخ الأحدث شغالة)"
+            state = f"🔴 مقفول للنسخ الأقدم من {only}\n   (النسخ الأحدث شغالة عادي)"
         else:
-            status = "🔴 مقفول للكل"
-        lines = ["📊 الإحصائيات دلوقتي:",
-                 f"👥 المستخدمون المتصلون (آخر ١٥ دقيقة): {live}",
-                 f"📥 إجمالي التثبيتات: {total}",
-                 f"حالة التطبيق: {status}"]
-        versions = s.get("versions") or {}
+            state = "🔴 مقفول للكل"
+
+        lines = ["📊 دراوينجر — الأرقام",
+                 f"🕒 آخر تحديث: {now}",
+                 "",
+                 f"👥 فاتحين البرنامج دلوقتي (آخر ١٥ دقيقة): {live}",
+                 f"🆕 أجهزة فتحت البرنامج النهاردة: {today}",
+                 f"📱 إجمالي الأجهزة اللي فتحت البرنامج: {total}",
+                 "",
+                 "📦 النسخ اللي بتفتح:"]
         if versions:
-            lines.append("النسخ:")
-            for v, n in sorted(versions.items()):
-                lines.append(f"• {v}: {n}")
+            tot = sum(versions.values()) or 1
+            for v, n in sorted(versions.items(), key=lambda kv: _vkey(kv[0]), reverse=True):
+                lines.append(f"• {v}: {n} ({round(n * 100 / tot)}٪)")
+        else:
+            lines.append("• لسه مفيش نسخة سجلت")
+
+        lines.append("")
         lines += self._site_lines()
+
+        rej = (s.get("rejects") or {})
+        counts = rej.get("counts") or {}
+        bad = (counts.get("badId") or 0) + (counts.get("badVersion") or 0) + (counts.get("badJson") or 0)
+        if bad:
+            lines += ["", f"⚠️ محاولات اتصال مرفوضة من أول تشغيل السيرفر: {bad}",
+                      "   يعني أجهزة حاولت تسجل والسيرفر رفض صيغة الطلب — دي أجهزة شغالة ومش محسوبة."]
+
+        lines += ["", f"الحالة: {state}"]
         self._edit(chat_id, message_id, "\n".join(lines), back_kb())
 
     @staticmethod
     def _site_lines() -> list:
-        """Site numbers plus GitHub's count for the current release. Never breaks the stats screen."""
-        lines = [""]
+        """Website numbers plus GitHub's count for the current release."""
+        lines = []
         try:
             w = monitor.site_numbers()
 
             def today(k):
                 return f" (النهاردة {w['today'][k]})" if w["has_today"] else ""
 
-            lines += ["🌐 الموقع (drawinger.pages.dev):",
-                      f"👁 الزيارات: {w['visits']}{today('visits')}",
-                      f"🖱 ضغطات زر تحميل التطبيق: {w['downloads']}{today('downloads')}"
-                      " — كل النسخ من أول ما العداد اشتغل، والزر دلوقتي بيوصّل على 1.0.2",
-                      f"📘 ضغطات زر الدليل: {w['guide']}{today('guide')}"]
+            lines += ["🌐 الموقع:",
+                      f"• زيارات: {w['visits']}{today('visits')}",
+                      f"• ضغطات زر التحميل: {w['downloads']}{today('downloads')}",
+                      f"• ضغطات الدليل: {w['guide']}{today('guide')}"]
         except Exception:  # noqa: BLE001
             log.exception("site stats failed")
-            lines += ["🌐 الموقع: معرفتش أجيب أرقامه دلوقتي."]
+            lines.append("🌐 الموقع: معرفتش أجيب أرقامه دلوقتي.")
         try:
             d = monitor.download_summary()
             if d["current_tag"]:
                 lines += ["",
-                          f"⬇️ تحميلات {d['current_tag']} من GitHub (ملف التثبيت): {d['current']}",
-                          f"(إجمالي كل النسخ على GitHub: {d['total']})"]
+                          f"⬇️ تحميلات {d['current_tag'].lstrip('v')} من جيت هب: {d['current']}",
+                          f"   (إجمالي تحميلات كل النسخ: {d['total']})"]
             else:
-                lines.append("⬇️ GitHub: مفيش إصدارات لسه.")
+                lines.append("⬇️ جيت هب: مفيش إصدارات لسه.")
         except Exception:  # noqa: BLE001
             log.exception("github total failed")
-            lines.append("⬇️ GitHub: معرفتش أجيب التحميلات دلوقتي.")
+            lines.append("⬇️ جيت هب: معرفتش أجيب التحميلات دلوقتي.")
         return lines
 
     def _do_gh(self, chat_id, message_id):
