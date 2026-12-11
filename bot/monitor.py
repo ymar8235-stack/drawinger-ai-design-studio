@@ -16,12 +16,15 @@ Env vars (never hardcoded secrets):
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 
 import requests
 
-TIMEOUT = 60  # free tier sleeps; cold start can be slow
+log = logging.getLogger(__name__)
+
+TIMEOUT = 100  # free tier sleeps; a cold start has been measured at >90s
 
 
 def _base() -> str:
@@ -37,10 +40,24 @@ def monitor_configured() -> bool:
     return bool(_base())
 
 
+def _once(method: str, url: str, **kw):
+    """One call with one retry: a sleeping free instance answers the retry in seconds."""
+    last = None
+    for attempt in range(2):
+        try:
+            r = requests.request(method, url, timeout=TIMEOUT, **kw)
+            r.raise_for_status()
+            return r
+        except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout) as e:
+            last = e
+            log.warning("monitor call failed (attempt %d): %s", attempt + 1, type(e).__name__)
+    raise last
+
+
 def get_stats() -> dict:
-    r = requests.get(_base() + os.environ.get("MONITOR_STATS_PATH", "/api/stats"),
-                     headers=_headers(), timeout=TIMEOUT)
-    r.raise_for_status()
+    r = _once("GET", _base() + os.environ.get("MONITOR_STATS_PATH", "/api/stats"),
+              headers=_headers())
     return r.json()
 
 
@@ -53,9 +70,8 @@ def site_stats() -> dict:
 
 
 def _kill(payload: dict) -> dict:
-    r = requests.post(_base() + os.environ.get("MONITOR_KILL_PATH", "/api/kill"),
-                      json=payload, headers=_headers(), timeout=TIMEOUT)
-    r.raise_for_status()
+    r = _once("POST", _base() + os.environ.get("MONITOR_KILL_PATH", "/api/kill"),
+              json=payload, headers=_headers())
     try:
         return r.json()
     except ValueError:

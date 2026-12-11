@@ -169,6 +169,7 @@ class BotApp:
                        "⚠️ سيرفر المراقبة لسه متظبطش عندي (MONITOR_BASE_URL).",
                        back_kb())
             return
+        self._edit(chat_id, message_id, "⏳ بجيب الإحصائيات… (السيرفر بيصحى لو كان نايم)", back_kb())
         try:
             s = monitor.get_stats()
         except Exception as e:  # noqa: BLE001
